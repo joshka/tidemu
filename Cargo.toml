@@ -8,5 +8,8 @@ repository = "https://github.com/joshka/tidemu"
 keywords = ["emulator", "8051", "radio", "bk4819", "td-h3"]
 categories = ["emulators", "hardware-support", "command-line-utilities"]
 
+[dependencies]
+serde_json = "1"
+
 [profile.release]
 debug = 1
