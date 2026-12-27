@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! What the model takes on trust, and how good the evidence for each choice is.
+
+/// How well a modelling choice is supported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Evidence {
+    /// Evidence disagrees.
+    Conflicting,
+    /// A reading of what firmware does, or a default; nobody has checked it.
+    Guess,
+    /// A vendor document or the schematic says so; not checked on a radio.
+    Documented,
+    /// Observed on a TD-H3 (by limehawk; tidemu has no measurements of its own).
+    Measured,
+}
+
+impl Evidence {
+    pub fn label(self) -> &'static str {
+        match self {
+            Evidence::Conflicting => "Conflicting",
+            Evidence::Guess => "Unchecked",
+            Evidence::Documented => "Documented",
+            Evidence::Measured => "Measured",
+        }
+    }
+}
+
+pub struct Assumption {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub evidence: Evidence,
+    /// What the model does and why.
+    pub basis: &'static str,
+    /// What is still open.
+    pub open: &'static str,
+}
+
+pub fn assumption(key: &str) -> Option<&'static Assumption> {
+    ASSUMPTIONS.iter().find(|a| a.key == key)
+}
+
+/// What each `Board::assume` key means, its evidence and what would settle it. Sources: docs/accuracy.md.
+pub const ASSUMPTIONS: &[Assumption] = &[
+    Assumption { key: "bk4819-settling", title: "RSSI and squelch after a retune", evidence: Evidence::Measured,
+        basis: "RSSI climbs for about 20 ms and squelch stays shut for the first 11 ms.",
+        open: "Measured by limehawk on a -84 dBm station. The early shape may differ on strong signals." },
+    Assumption { key: "bk4819-settling-step", title: "Simplified RSSI settling", evidence: Evidence::Guess,
+        basis: "RSSI holds the noise floor for a set time, then jumps to its level.",
+        open: "You chose this. A real chip climbs gradually over about 20 ms." },
+    Assumption { key: "bk4819-retune", title: "Retune without restarting receive", evidence: Evidence::Measured,
+        basis: "The firmware changed frequency without turning receive off and on, so the chip stayed on the old one.",
+        open: "limehawk watched for 20 ms. Whether it moves later is unknown." },
+    Assumption { key: "bk4819-rssi-scale", title: "RSSI scale", evidence: Evidence::Documented,
+        basis: "dBm = raw / 2 - 160, from Beken's application note.",
+        open: "Loss between the antenna and the chip isn't included." },
+    Assumption { key: "bk4819-squelch-thresholds", title: "Squelch thresholds", evidence: Evidence::Guess,
+        basis: "Squelch opens on the RSSI threshold alone. The real chip also checks noise and glitches.",
+        open: "limehawk saw RSSI alone open on band noise, so weak signals will differ." },
+    Assumption { key: "bk4819-noise-glitch", title: "Noise and glitch readings", evidence: Evidence::Guess,
+        basis: "Both fall in a straight line as the signal rises 25 dB above the floor.",
+        open: "The numbers are a guess. No document gives the curve." },
+    Assumption { key: "fm-sda-readback", title: "Reading the FM chip", evidence: Evidence::Conflicting,
+        basis: "The model lets firmware read the FM chip through P3.6, as stock and NicFW try to.",
+        open: "On limehawk's radio that pin always read 0, so FM signal levels may never arrive." },
+    Assumption { key: "battery-scale", title: "Battery scale", evidence: Evidence::Documented,
+        basis: "2.058 mV per count, from the schematic's divider and the chip's 2.0 V reference.",
+        open: "limehawk's radio read a plausible 7.4 V. Nobody has compared it with a meter." },
+    Assumption { key: "cpu-timing", title: "CPU speed", evidence: Evidence::Measured,
+        basis: "2 clocks per machine cycle at 48 MHz, per the datasheet. A register read takes 0.23 ms here and 0.24 to 0.25 ms on limehawk's radio.",
+        open: "So the emulator runs 3 to 7% fast on that loop. Other instructions are approximate." },
+    Assumption { key: "lcd-glass-mapping", title: "Screen position and colour", evidence: Evidence::Measured,
+        basis: "limehawk's screen settings draw correctly on its radios and here. The panel swaps red and blue, so the emulator does too.",
+        open: "Only the settings stock and NicFW use are covered." },
+    Assumption { key: "keypad-column-pullups", title: "Keypad pull-ups", evidence: Evidence::Measured,
+        basis: "Key columns read high until a key is pressed. limehawk's keypad scan relies on that on its radios.",
+        open: "Bounce and slow edges aren't modelled." },
+    Assumption { key: "ta-window-wide", title: "Protected register writes", evidence: Evidence::Guess,
+        basis: "The model accepts a protected write a few instructions after its unlock.",
+        open: "The manual allows no gap. A real chip might ignore the write." },
+    Assumption { key: "wdt-period", title: "Watchdog period", evidence: Evidence::Documented,
+        basis: "Taken from the reference manual's table. The count is the longest gap as a percentage of the limit.",
+        open: "Not timed on a radio." },
+];
