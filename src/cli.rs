@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The command line: run an image or a scenario, then print a report.
+//! The command line: run an image, a scenario or the terminal interface, then print a report.
 
 use crate::board::{key, BootMap, Board, Machine};
 use crate::png;
@@ -31,6 +31,8 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]\n       tidemu --sc
   --realtime             pace emulated time to the wall clock
   --timing PC            main-loop pass (PC = loop top), longest EA=0 window, handler runs, latency bound (src/timing.rs)
   --profile-out FILE     exclusive system clocks by PC; scenarios require --timing PC and one file
+  --tui                  interactive terminal UI (ratatui; truecolour, mouse; best >= 166x67); q quits
+  --tui-graphics MODE    TUI glass: auto (query the terminal) | kitty | iterm | sixel | halfblocks
   --remote-oracle T      NicFW: send 4A at T s, check mirrored fill records against the glass
   --signal SPEC          on-air signal T0-T1:MHZ:DBM[:ctcss=HZ|:dcs=NNN][:width=HZ], repeatable
                          (T1 empty = forever), e.g. --signal 2-6:144.000:-70:ctcss=88.5
@@ -104,7 +106,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             return Err(format!("unexpected {a}\n{USAGE}"));
         }
         let k = a[2..].to_string();
-        let flag = (k.starts_with("trace") && k != "trace-calls") || matches!(k.as_str(), "call-log" | "update" | "verbose" | "log-pins" | "realtime" | "full-canvas" | "font-raw" | "profile" | "boot-fix" | "no-wdt-reset" | "log-rssi" | "fm-sda-low" | "skirt" | "help");
+        let flag = (k.starts_with("trace") && k != "trace-calls") || matches!(k.as_str(), "call-log" | "update" | "verbose" | "log-pins" | "tui" | "realtime" | "full-canvas" | "font-raw" | "profile" | "boot-fix" | "no-wdt-reset" | "log-rssi" | "fm-sda-low" | "skirt" | "help");
         if flag {
             opt.insert(k, String::new());
             i += 1;
@@ -114,7 +116,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             i += 2;
         }
     }
-    if opt.contains_key("diagnostic-out") && opt.contains_key("scenario") {
+    if opt.contains_key("diagnostic-out") && ["scenario", "tui"].iter().any(|mode| opt.contains_key(*mode)) {
         return Err("--diagnostic-out requires a headless --app run".into());
     }
     if let Some(first) = opt.get("scenario").cloned() {
@@ -331,7 +333,12 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             bridges.push((name == "uart1", crate::serial::TcpBridge::bind(a, name).map_err(|e| format!("{a}: {e}"))?));
         }
     }
-    let realtime = opt.contains_key("realtime") || !bridges.is_empty();
+    let tui = opt.contains_key("tui");
+    let graphics: crate::tui::GraphicsMode = opt.get("tui-graphics").map(|v| v.parse()).transpose()?.unwrap_or(crate::tui::GraphicsMode::Auto);
+    if tui && !opt.contains_key("seconds") {
+        seconds = f64::MAX;
+    }
+    let realtime = opt.contains_key("realtime") || !bridges.is_empty() || tui;
     let mut oracle = opt.get("remote-oracle").map(|v| crate::oracle::Oracle::new(v.parse().unwrap_or(4.0)));
     let wall0 = std::time::Instant::now();
     let diagnostic = opt.get("diagnostic-out").map(|path| {
@@ -343,6 +350,48 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     board.i2c1.dev.diagnostic = diagnostic.clone();
     let mut m = Machine::new(board);
     let mut err = None;
+    if tui {
+        // Interactive: the shared ui::Session drives time; bridges, the flash host, the oracle and
+        // --keys events run as per-ms hooks.
+        let mut s = crate::ui::Session::new(m);
+        s.max_secs = seconds;
+        if let Some(a) = opt.get("app") {
+            s.firmware = std::path::Path::new(a).file_name().map_or(a.clone(), |n| n.to_string_lossy().into_owned());
+        }
+        let mut bridges = std::mem::take(&mut bridges);
+        let mut ev_i = 0;
+        let events = std::mem::take(&mut events);
+        let mut host = host.take();
+        let mut oracle = oracle.take();
+        s.add_hook(move |mm: &mut Machine| {
+            let t = mm.board.secs();
+            while ev_i < events.len() && events[ev_i].0 <= t {
+                let (_, pos, down) = events[ev_i];
+                if pos.0 == usize::MAX {
+                    mm.board.ptt = down;
+                } else if down {
+                    mm.board.keys.insert(pos);
+                } else {
+                    mm.board.keys.remove(&pos);
+                }
+                mm.board.update_pins();
+                ev_i += 1;
+            }
+            if let Some(h) = host.as_mut() {
+                h.poll(&mut mm.board);
+            }
+            if let Some(o) = oracle.as_mut() {
+                o.poll(&mut mm.board);
+            }
+            for (u1, br) in bridges.iter_mut() {
+                br.poll(if *u1 { &mut mm.board.uart1 } else { &mut mm.board.uart0 });
+            }
+        });
+        crate::tui::run(&mut s, graphics).map_err(|e| e.to_string())?;
+        err = s.status().fault;
+        m = s.m;
+        seconds = 0.0; // skip the batch loop below
+    }
     let mut timing = match opt.get("timing") {
         Some(v) => Some(crate::timing::Timing::new(parse_num(v)? as u16)),
         None => None,

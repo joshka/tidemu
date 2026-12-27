@@ -23,5 +23,7 @@ pub mod profile;
 pub mod scenario;
 pub mod serial;
 pub mod timing;
+pub mod tui;
 pub mod tx_safety;
+pub mod ui;
 pub mod voice_chip;

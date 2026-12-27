@@ -27,7 +27,7 @@ impl TcpBridge {
             if let Ok((s, peer)) = self.listener.accept() {
                 let _ = s.set_nonblocking(true);
                 let _ = s.set_nodelay(true);
-                eprintln!("[{}] client {peer}", self.name);
+                crate::diag!("[{}] client {peer}", self.name);
                 self.client = Some(s);
                 self.sent = u.tx.len(); // don't replay history
             }
@@ -49,7 +49,7 @@ impl TcpBridge {
             }
         }
         if drop {
-            eprintln!("[{}] client gone", self.name);
+            crate::diag!("[{}] client gone", self.name);
             self.client = None;
         }
     }

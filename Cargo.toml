@@ -10,6 +10,12 @@ categories = ["emulators", "hardware-support", "command-line-utilities"]
 
 [dependencies]
 serde_json = "1"
+crossterm = "0.29"
+ratatui = "0.30"
+# Terminal graphics (kitty, iTerm2, Sixel) for the emulated screen. No default features: no chafa, no extra codecs.
+ratatui-image = { version = "11.1", default-features = false, features = ["crossterm"] }
+# The version ratatui-image uses, for building its RGBA frames.
+image = { version = "0.25", default-features = false }
 
 [profile.release]
 debug = 1
