@@ -1,0 +1,12 @@
+[package]
+name = "tidemu"
+version = "0.1.0"
+edition = "2021"
+description = "Emulator for TIDRADIO handheld radios (TD-H3, TD-H8, TID-700): runs real firmware images without a radio"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/joshka/tidemu"
+keywords = ["emulator", "8051", "radio", "bk4819", "td-h3"]
+categories = ["emulators", "hardware-support", "command-line-utilities"]
+
+[profile.release]
+debug = 1
