@@ -4,6 +4,8 @@
 tidemu --app IMAGE.bin --tui
 ```
 
+![The interface: the radio's screen on the left; keypad, indicators, receiver, signal generator and run controls on the right](https://github.com/joshka/tidemu/releases/download/v0.1.0/interface-receive.png)
+
 The screen is a real image in terminals that support one ([kitty](https://sw.kovidgoyal.net/kitty/),
 [Ghostty](https://ghostty.org), [iTerm2](https://iterm2.com), [WezTerm](https://wezterm.org) and those with
 Sixel). Others show it with half-block characters, which needs about 166 × 67 cells for full size.
@@ -44,3 +46,8 @@ it ten times as fast, and typing a number then Enter sets it.
 - **Load** swaps the image and restarts the radio. Settings are kept.
 - **Deploy** (Ctrl-T to switch) sends it through the radio's real bootloader, as a flashing tool would. It
   needs a bootloader dump: `--boot`, or `td-h3/bootloader/h3bootloader.bin` under `$TIDEMU_IMAGES`.
+
+## Traces
+
+Notes and `--trace-…` lines are printed when you quit, so they don't cover the screen. To follow them live,
+send them to a file: `2> trace.log`.

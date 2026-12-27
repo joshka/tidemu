@@ -1,0 +1,21 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y sdcc
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: make fetch-limehawk
+      - run: make test
+      # Scenarios for stock firmware and NicFW are skipped: their images can't be shared.
+      - run: make test-scenarios

@@ -6,7 +6,7 @@ tidemu's own code is MIT or Apache-2.0. This lists what it took from other proje
 | --- | --- | --- |
 | [Dual Tachyon's uv-k5-firmware](https://github.com/DualTachyon/uv-k5-firmware), as carried in [egzumer's version](https://github.com/egzumer/uv-k5-firmware-custom). Copyright 2023 Dual Tachyon | BK4819 register and bit names, the CTCSS frequency formula and the DCS code word, in `src/chip/bk4819.rs` | Apache-2.0 |
 | OneOfEleven's `am_fix.c`, as carried in [armel's version](https://github.com/armel/uv-k5-firmware-custom) and listed by limehawk. Copyright 2023 OneOfEleven | the gain of five front-end settings, in `src/chip/bk4819.rs` | Apache-2.0 |
-| [limehawk's td-h3-fw](https://github.com/limehawk/td-h3-fw), commit c82e4bc. Copyright 2026 Limehawk | receiver settling times and other measurements from real radios; the README screenshot shows its screen | MIT |
+| [limehawk's td-h3-fw](https://github.com/limehawk/td-h3-fw), commit c82e4bc. Copyright 2026 Limehawk | receiver settling times and other measurements from real radios; the pictures in the README and the releases show its screens | MIT |
 
 These were used as descriptions of how the hardware behaves. The code is new.
 
