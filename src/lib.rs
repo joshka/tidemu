@@ -12,6 +12,7 @@ pub mod board;
 pub mod boards;
 pub mod capture;
 pub mod chip;
+pub mod cli;
 pub mod cpu;
 pub mod diag;
 pub mod png;
