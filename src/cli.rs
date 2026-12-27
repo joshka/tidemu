@@ -25,7 +25,11 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]
   --adc CH=RAW           ADC channel raw value (default 8=0xD00)
   --uart1-in HEX         bytes queued to UART1 RX (cable)
   --uart1-in-file FILE   raw bytes queued to UART1 RX
+  --flash IMAGE          act as a flasher host on UART1 (needs --boot and a key held at power-on)
+  --uart1-tcp ADDR       bridge UART1 (cable) to a TCP listener, e.g. 127.0.0.1:7001 (implies --realtime)
+  --uart0-tcp ADDR       bridge UART0 (BLE) likewise
   --realtime             pace emulated time to the wall clock
+  --remote-oracle T      NicFW: send 4A at T s, check mirrored fill records against the glass
   --signal SPEC          on-air signal T0-T1:MHZ:DBM[:ctcss=HZ|:dcs=NNN][:width=HZ], repeatable
                          (T1 empty = forever), e.g. --signal 2-6:144.000:-70:ctcss=88.5
   --dtmf T:DIGITS        DTMF digits on the air from T s (100 ms on/off each), repeatable
@@ -240,7 +244,15 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     if seconds <= 0.0 {
         seconds = f64::MAX; // run until killed
     }
-    let realtime = opt.contains_key("realtime");
+    let mut host = opt.get("flash").map(|p| read(p).map(|img| crate::host::FlashHost::new(&img))).transpose()?;
+    let mut bridges = Vec::new();
+    for (k, name) in [("uart1-tcp", "uart1"), ("uart0-tcp", "uart0")] {
+        if let Some(a) = opt.get(k) {
+            bridges.push((name == "uart1", crate::serial::TcpBridge::bind(a, name).map_err(|e| format!("{a}: {e}"))?));
+        }
+    }
+    let realtime = opt.contains_key("realtime") || !bridges.is_empty();
+    let mut oracle = opt.get("remote-oracle").map(|v| crate::oracle::Oracle::new(v.parse().unwrap_or(4.0)));
     let wall0 = std::time::Instant::now();
     let diagnostic = opt.get("diagnostic-out").map(|path| {
         let mut inputs = opt.clone();
@@ -287,6 +299,15 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             ev_i += 1;
         }
         t += slice;
+        if let Some(h) = host.as_mut() {
+            h.poll(&mut m.board);
+        }
+        if let Some(o) = oracle.as_mut() {
+            o.poll(&mut m.board);
+        }
+        for (u1, br) in bridges.iter_mut() {
+            br.poll(if *u1 { &mut m.board.uart1 } else { &mut m.board.uart0 });
+        }
         if realtime {
             let ahead = t - wall0.elapsed().as_secs_f64();
             if ahead > 0.002 {
@@ -407,10 +428,25 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     println!("unknown XSFRs (reads, writes, last): {:04X?}", b.unknown_xsfr);
     println!("MOVX @Ri: {} accesses, {} with DPH != P2 (page from {})", b.movx_ri_count, b.movx_ri_differ, if b.movx_ri_p2 { "P2" } else { "DPH" });
     println!("XDATA outside XRAM/XSFR: {:04X?}", b.xram_oob);
+    if let Some(o) = &oracle {
+        let mut kinds = BTreeMap::new();
+        for r in &o.records {
+            let k = format!("{:?}", r).split([' ', '(']).next().unwrap_or("").to_string();
+            *kinds.entry(k).or_insert(0u32) += 1;
+        }
+        println!("remote oracle: records {:?}", kinds);
+        println!("remote oracle: {} fills checked; >=90% px match: {} (colour hi-lo), {} (lo-hi); px {}/{} hi-lo, {}/{} lo-hi",
+            o.fills, o.fills_ok[0], o.fills_ok[1], o.fill_px[0], o.fill_px[2], o.fill_px[1], o.fill_px[2]);
+        for mm in &o.mismatches { println!("  mismatch: {mm}"); }
+        for r in o.records.iter().filter(|r| matches!(r, crate::oracle::Record::Text { .. })).take(12) { println!("  {r:?}"); }
+    }
     if !call_hist.is_empty() {
         for ((f, c), n) in &call_hist {
             println!("calls: {f:#06X} from {c:#06X} x{n}");
         }
+    }
+    if let Some(h) = &host {
+        println!("flash host: {} of {} blocks acked; {:?}", h.acks, h.blocks(), h.log);
     }
     if b.trace_u4 {
         for (t, lo, hi, bits) in crate::voice_chip::decode_u4(&b.u4_edges) {
