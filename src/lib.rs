@@ -9,3 +9,4 @@ pub mod capture;
 pub mod chip;
 pub mod cpu;
 pub mod diag;
+pub mod png;

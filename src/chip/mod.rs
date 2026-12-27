@@ -2,4 +2,6 @@
 //! The chips around the microcontroller.
 
 pub mod eeprom;
+pub mod font_rom;
 pub mod i2c;
+pub mod lcd;
