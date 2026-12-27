@@ -29,6 +29,8 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]
   --uart1-tcp ADDR       bridge UART1 (cable) to a TCP listener, e.g. 127.0.0.1:7001 (implies --realtime)
   --uart0-tcp ADDR       bridge UART0 (BLE) likewise
   --realtime             pace emulated time to the wall clock
+  --timing PC            main-loop pass (PC = loop top), longest EA=0 window, handler runs, latency bound (src/timing.rs)
+  --profile-out FILE     exclusive system clocks by PC
   --remote-oracle T      NicFW: send 4A at T s, check mirrored fill records against the glass
   --signal SPEC          on-air signal T0-T1:MHZ:DBM[:ctcss=HZ|:dcs=NNN][:width=HZ], repeatable
                          (T1 empty = forever), e.g. --signal 2-6:144.000:-70:ctcss=88.5
@@ -54,6 +56,7 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]
   --diagnostic-out FILE  bounded JSONL capture (headless app runs)
   --trace-bk --trace-eeprom --trace-lcd --trace-io --trace-i2c --trace-rda
   --trace-audio          log amp (P4.3) / REG_47 / AF DAC / FM mute changes and P4.6 beeps (Hz, ms)
+  --profile              print the hottest PCs
   --trace-calls A,B,...  count callers (return address − 3) of each entry to A, B…; --call-log prints each
   --watch-pc A,B,...     dump registers and IRAM 0x00-0x7F when PC hits (first 200 hits)";
 
@@ -82,7 +85,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             return Err(format!("unexpected {a}\n{USAGE}"));
         }
         let k = a[2..].to_string();
-        let flag = (k.starts_with("trace") && k != "trace-calls") || matches!(k.as_str(), "call-log" | "verbose" | "log-pins" | "realtime" | "full-canvas" | "font-raw" | "boot-fix" | "no-wdt-reset" | "log-rssi" | "fm-sda-low" | "skirt" | "help");
+        let flag = (k.starts_with("trace") && k != "trace-calls") || matches!(k.as_str(), "call-log" | "verbose" | "log-pins" | "realtime" | "full-canvas" | "font-raw" | "profile" | "boot-fix" | "no-wdt-reset" | "log-rssi" | "fm-sda-low" | "skirt" | "help");
         if flag {
             opt.insert(k, String::new());
             i += 1;
@@ -263,7 +266,13 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     board.i2c1.dev.diagnostic = diagnostic.clone();
     let mut m = Machine::new(board);
     let mut err = None;
+    let mut timing = match opt.get("timing") {
+        Some(v) => Some(crate::timing::Timing::new(parse_num(v)? as u16)),
+        None => None,
+    };
+    let profile = opt.contains_key("profile") || opt.contains_key("profile-out") || timing.is_some();
     let full = opt.contains_key("full-canvas");
+    let mut hist: BTreeMap<u16, u64> = BTreeMap::new();
     let mut next_shot = shots.as_ref().map(|s| s.1).unwrap_or(f64::MAX);
     let mut shot_n = 0;
     let mut ev_i = 0;
@@ -334,6 +343,20 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                         m.board.secs(), c.pc, c.acc, c.b, c.psw, c.sp, c.dptr(), &c.iram[bank..bank + 8], &c.iram[0x00..0x80]);
                 }
                 m.step();
+                if let Some(f) = m.cpu.fault.take() {
+                    err = Some(f);
+                    break;
+                }
+            }
+        } else if profile {
+            let end = (t * crate::board::FSYS as f64) as u64;
+            while m.board.tsys < end {
+                let (pc, t0, d0) = (m.cpu.pc, m.board.tsys, m.cpu.isr_depth());
+                m.step();
+                *hist.entry(pc).or_default() += m.board.tsys - t0; // system clocks, not instructions
+                if let Some(tm) = timing.as_mut() {
+                    tm.step(pc, t0, m.board.tsys, m.cpu.pc, m.board.sfr[0x28], d0, m.cpu.isr_depth());
+                }
                 if let Some(f) = m.cpu.fault.take() {
                     err = Some(f);
                     break;
@@ -468,6 +491,14 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         }
     }
     println!("notes: {:#?}", b.notes);
+    if let Some(tm) = &timing {
+        print!("{}", tm.report(crate::board::FSYS));
+    }
+    if let Some(p) = opt.get("profile-out") {
+        // every sampled PC and its system clocks, "PPPP N" per line
+        let txt: String = hist.iter().map(|(pc, n)| format!("{pc:04X} {n}\n")).collect();
+        std::fs::write(p, txt).map_err(|e| format!("{p}: {e}"))?;
+    }
     let assumed = b.assumptions_relied();
     if !assumed.is_empty() {
         println!("model assumptions relied on (docs/accuracy.md):");
@@ -476,6 +507,11 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             let when = if t.is_nan() { String::new() } else { format!(" first at {t:.3}s") };
             println!("  {k} ×{n}{when}: {why}");
         }
+    }
+    if profile {
+        let mut v: Vec<_> = hist.into_iter().collect();
+        v.sort_by_key(|b| std::cmp::Reverse(b.1));
+        println!("hot PCs: {:04X?}", &v[..v.len().min(20)]);
     }
     if let Some(p) = opt.get("png") {
         screenshot(&m, p, full)?;

@@ -18,6 +18,8 @@ pub mod diag;
 pub mod host;
 pub mod oracle;
 pub mod png;
+pub mod profile;
 pub mod serial;
+pub mod timing;
 pub mod tx_safety;
 pub mod voice_chip;
