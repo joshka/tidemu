@@ -19,3 +19,12 @@ jobs:
       - run: make test
       # Scenarios for stock firmware and NicFW are skipped: their images can't be shared.
       - run: make test-scenarios
+  workbench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: make test-workbench
+      - run: cargo clippy --manifest-path workbench/Cargo.toml --all-targets --locked -- -D warnings

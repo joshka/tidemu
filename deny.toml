@@ -10,3 +10,8 @@ unused-allowed-license = "allow"
 
 [licenses.private]
 ignore = true
+
+# Fonts that Rune embeds in the workbench.
+[[licenses.exceptions]]
+crate = "rune-text-fonts"
+allow = ["OFL-1.1"]

@@ -41,6 +41,20 @@ cargo run --release -- --app downloads/td-h3-fw-0.71.1.bin --adc 8=3700 \
 
 `tidemu --help` lists every option.
 
+## Workbench
+
+[The workbench](workbench/README.md) is a desktop app that shows why a TD-H3 firmware does what it does. Keys,
+tuning, signal strength, squelch, audio, screen writes and radio chip registers share one time axis:
+
+![The workbench: the radio and its keypad on the left, a trace of the radio chip in the middle, signal and battery controls on the right](https://github.com/joshka/tidemu/releases/download/v0.2.0/workbench.png)
+
+```sh
+make workbench                    # with limehawk's firmware
+make workbench IMAGE=my-build.bin
+```
+
+It's developed on a Mac. It's a separate crate, so building tidemu doesn't build the app.
+
 ## Other firmware
 
 tidemu contains no TIDRADIO or NicFW code. Bring your own copy of the image:

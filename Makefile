@@ -4,7 +4,7 @@ LIMEHAWK := 0.71.1
 LIMEHAWK_SHA256 := 2540c8096c473fc77520612be8b64326f212be75f1d1db8629cae59c76e4dd34
 export TIDEMU_DOWNLOADS ?= $(CURDIR)/downloads
 
-.PHONY: build test test-scenarios fetch-limehawk
+.PHONY: build test test-scenarios fetch-limehawk workbench test-workbench
 
 build:
 	cargo build --release
@@ -14,6 +14,14 @@ test:
 
 test-scenarios: build target/fw/tx-ramp.bin target/fw/ble-echo.bin
 	$(TIDEMU) --scenario scenarios/*/*.scn
+
+# The desktop app. Loads limehawk's firmware unless IMAGE names another file.
+IMAGE ?= downloads/td-h3-fw-$(LIMEHAWK).bin
+workbench: $(IMAGE)
+	cargo run --release --manifest-path workbench/Cargo.toml -- "$(IMAGE)"
+
+test-workbench: fetch-limehawk
+	cargo test --manifest-path workbench/Cargo.toml --locked
 
 # Test programs for the emulator only. Never flash them.
 target/fw/tx-ramp.bin: tests/fw/tx_ramp.c

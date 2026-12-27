@@ -1,0 +1,20 @@
+[package]
+name = "tidemu-workbench"
+version = "0.2.0"
+edition = "2024"
+description = "Desktop app that runs TD-H3 firmware in tidemu and shows what it does to the hardware"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/joshka/tidemu"
+publish = false
+
+[dependencies]
+tidemu = { path = ".." }
+# Not on crates.io yet.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+
+# Keep firmware running at full speed in debug builds.
+[profile.dev.package.tidemu]
+opt-level = 3
+
+# Its own workspace, so building tidemu never needs Rune.
+[workspace]

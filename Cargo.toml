@@ -1,6 +1,6 @@
 [package]
 name = "tidemu"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Emulator for TIDRADIO handheld radios (TD-H3, TD-H8, TID-700): runs real firmware images without a radio"
 license = "MIT OR Apache-2.0"
