@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# `delay T MS`: from 6.0 s main code is held for 1000 ms while interrupts run (Timer0 at 0x000B, 100 times).
+# Stock kicks its WDT (1.398 s) from the main loop, so 1000 ms passes without a reset; 2000 ms would reset at 7.395 s.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+delay   6.0 1000
+expect-wire-screen 8.9 94b5f05f0678d60b  # main screen, no reboot

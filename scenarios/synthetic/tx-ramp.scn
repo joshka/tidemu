@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The passing case for expect-tx-safety: a synthetic image (tests/fw/tx_ramp.c, built by `make test-scenarios`) keys up and
+# down by TX rules 5-7: one TX path, then APC 1, held 20 ms, then +1 per ms to 40, APC 0 before the path goes off.
+# It must PASS expect-tx-safety with the 15 ms hold, while stock and NicFW fail it (expect-tx-unsafe in their scenarios).
+app     ../../target/fw/tx-ramp.bin
+eeprom  blank
+seconds 1.2
+expect-pin 0.1-0.4 VHF-TX-EN 0    # the TX path goes on
+expect-tx-safety 0.0 hold 15

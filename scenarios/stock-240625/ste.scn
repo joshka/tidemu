@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 squelch tail elimination: REG_07 = 21CE puts CTC2 on 55 Hz, and REG_0C bit 11
+# (`ste T`, 0.25 s) turns the amp (P4.3) off at once, ~8 ms after the tail starts. Without a tail the amp goes off
+# ~38 ms after the carrier ends (stock-240625/squelch.scn).
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 9
+signal  4-8:136.050:-60
+ste     7.75
+expect-bk-write 3-6 07 21CE
+expect-no-pin 6.0-7.75 AMP 0
+expect-pin    7.75-7.77 AMP 0

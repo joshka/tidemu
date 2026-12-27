@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 key-up: APC first while the RX path is on, then a hot path switch.
+# The TX-safety check must catch it, so this file pins the checker, not stock's behaviour: expect-tx-safety is
+# expected to FAIL here and the scenario asserts the order directly instead.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+key     7.0 ptta 1.5
+expect-bk-write 7.0-7.3 30 C1FE
+# Self-test of expect-tx-safety on real firmware: stock writes APC 120 before any TX path is on and keeps the register
+# after key-down, so the TX rules must flag it. If this stops failing, the checker (or the APC readout) is broken.
+expect-tx-unsafe 1.0 "with no single TX path"
+expect-tx-unsafe 1.0 "in one step"

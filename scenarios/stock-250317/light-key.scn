@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 250317 light (flashlight) side key, P2.5 column to ground. Blank EEPROM.
+# Short presses act on release and cycle TORCH (P3.5): off → on → strobe (110 ms on/off) → off.
+# A long press (≥ ~1.3 s) is monitor instead: RX LED on while held, TORCH unchanged.
+app     ${IMAGES}/td-h3/stock/250317.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 11
+key     6.0 light 0.2
+expect-pin    6.2-6.3 TORCH 1          # 1st press: steady on
+expect-no-pin 6.3-7.0 TORCH 0
+key     7.0 light 0.2
+expect-pin    7.30-7.40 TORCH 1        # 2nd press: strobe
+expect-pin    7.50-7.60 TORCH 0
+key     8.0 light 0.2
+expect-level  8.6 TORCH 0              # 3rd press: off
+expect-no-pin 8.3-9.0 TORCH 1
+key     9.0 light 1.8                  # long press: monitor, no torch change while held
+expect-pin    10.2-10.5 RX-LED-UHF 1
+expect-no-pin 9.0-10.75 TORCH 1

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# TD-H8 rev B stock 4829-250905 from a blank EEPROM ignores keys until about 5.8 s (the H3 is ready at ~4.75 s):
+# MENU at 5.0 s leaves the VFO screen; MENU at 6.5 s opens the menu.
+board   td-h8b
+app     ${IMAGES}/td-h8/stock/4829-250905.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 7.5
+key     5.0 menu 0.2
+key     6.5 menu 0.2
+expect-screen 6.0 d31ff8f67ac4d1b9  # VFO screen (boot.scn hash): the early MENU was ignored
+expect-screen 7.4 7069fec3534a01f3  # menu: 0.Squelch / 5 (menu.scn hash)
+expect-no-notes

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# td-h8 stock 230923 from a blank EEPROM (board td-h8a: AT1846S).
+# Logo, then the VFO screen; a carrier on VFO A raises the AT1846S squelch output (GPIO6 → P0.0),
+# which lights the RX LED and opens the amp.
+board   td-h8a
+app     ${IMAGES}/td-h8/stock/230923.bin
+eeprom  blank
+seconds 9
+signal  6-7.5:136.050:-70
+expect-screen 1.5 9c5dda9099239d37  # logo
+expect-screen 5.5 3e8f51d725942581  # VFO A 136.050 / VFO B 400.050
+expect-tuned  5.5 136.050
+expect-pin    6-6.5 RX-LED 1
+expect-pin    6-6.5 AMP 1
+expect-pin    7.5-8 AMP 0
+expect-no-notes

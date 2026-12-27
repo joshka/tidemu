@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 250317 behaviour: Menu opens item 0; Down steps backwards and wraps
+# 0 -> 56; digits jump to an item. Values shown are the factory defaults written to a blank EEPROM.
+app     ${IMAGES}/td-h3/stock/250317.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 12
+key     6.0 menu
+expect-wire-screen 6.8 48d2c34960d7f867  # 0.Bandwidth / Wide
+key     7.0 down
+expect-wire-screen 7.8 1aeadea65366600b  # 56.SCAN BAND / All
+key     8.0 up
+key     8.6 up
+expect-wire-screen 9.4 914d63b54461f825  # 1.Squelch / 5
+key     9.6 3
+key    10.0 1
+expect-wire-screen 10.8 25ac8c616a032591  # 31.Roger / TONE2
+key    11.0 exit
+expect-wire-screen 11.8 94b5f05f0678d60b  # back to the VFO screen

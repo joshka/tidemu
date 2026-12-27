@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# uart0 / expect-uart0-hex / ble-link: a synthetic image (tests/fw/ble_echo.c,
+# built by `make test-scenarios`) echoes UART0 bytes, +1 while P4.0 is high. Link low by default, high in
+# 1.0-2.0, low again after.
+app     ../../target/fw/ble-echo.bin
+eeprom  blank
+seconds 3
+ble-link 1.0-2.0
+uart0   0.5 10
+uart0   1.5 20
+uart0   2.5 30
+expect-uart0-hex 0.9 10
+expect-uart0-hex 1.9 21
+expect-uart0-hex 2.9 30

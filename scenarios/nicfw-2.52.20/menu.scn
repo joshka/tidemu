@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20: Menu opens "User Menu / Squelch"; Down moves to item 40 (Bluetooth).
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 7
+key     4.0 menu
+expect-wire-screen 5.0 4f2016cc04a303f1
+key     5.5 down
+expect-wire-screen 6.5 66beeb2219aec653

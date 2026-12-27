@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# E7: BK4819 FSK air time per Beken's application note [S54 §7]. Stock 240625 sends an FSK burst when it unkeys
+# (setup: 5C = 5665 = CRC on, 5D = 1700 = 24 bytes since the field is bytes − 1; 59 = 2828 = 3 preamble bytes,
+# 4-byte sync). Air time = (3 + 4 + 24 + 2) bytes × 8 / 1200 Bd = 220 ms after the ~12.047 s start, so the frame ends
+# at ~12.267 s. The old model (5D[15:8] as the count, fixed 4 sync + 2 CRC) gave 213 ms, ~12.260 s. Same set-up as
+# vox.scn (voice 7–9 s keys VOX up; it unkeys after the 3 s tail).
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+eeprom-set 0CA0 C2 45 2C 84 01 01 01 41 00 05 02 82 04 03 02 11
+seconds 13
+voice   7-9 0x04CB
+expect-no-fsk-tx 0-12.263
+expect-fsk-tx 12.264-12.275 FF FF FF FF

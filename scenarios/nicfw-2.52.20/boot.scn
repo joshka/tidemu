@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20 from a blank EEPROM: logo, then the dual VFO screen.
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 4
+expect-wire-screen 0.5 e0d405b992bc1cfd  # NicFW logo
+expect-wire-screen 3.5 562787361810c27d  # VFO-A / VFO-B 144.000
+expect-no-notes

@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# `stall T`: from 6.0 s the CPU hangs in place; stock's WDT (1.398 s) resets it, the
+# reset ends the stall and stock boots again to its logo.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+stall   6.0
+expect-wire-screen 8.9 52711a6f07272f13  # TIDRADIO logo: rebooted after the WDT reset

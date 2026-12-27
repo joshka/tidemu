@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# TD-H8 rev A stock 230923: MENU opens "0.Squelch", digit 5 starts frequency entry
+# (the rev B key map works unchanged on rev A).
+board   td-h8a
+app     ${IMAGES}/td-h8/stock/230923.bin
+eeprom  blank
+seconds 9
+key     5.8 menu 0.2
+key     7.0 exit 0.2
+key     7.6 5 0.2
+expect-screen 6.5 1a1f3b4fb0e5e677  # menu: 0.Squelch / 5
+expect-screen 8.5 7f78a34eb46d5da7  # frequency entry: "5."
+expect-no-notes

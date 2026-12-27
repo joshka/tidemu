@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 DTMF decode on the BK4819 model's scripted DTMF (`dtmf T DIGITS`, 100 ms on/off).
+# Stock polls REG_0C bit 0, acks with REG_02 = 0 and reads the code from REG_0B[11:8] once per digit. It never reads
+# REG_02 back (it assumes the IRQ was DTMF), and it only looks while the squelch is open: a digit with no carrier
+# is detected by the chip model (REG_24 = 8C7E, REG_3F = 0800) but never read.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+dtmf    5.0 9                          # no carrier: not read
+signal  6-10:136.050:-60
+dtmf    8.0 123
+expect-no-bk-read 4.9-5.5 0B
+expect-bk-read 8.0-8.05 0B 0100
+expect-bk-read 8.2-8.25 0B 0200
+expect-bk-read 8.4-8.45 0B 0300
+expect-no-bk-read 5-10 02

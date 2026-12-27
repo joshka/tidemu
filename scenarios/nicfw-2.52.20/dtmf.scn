@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20 DTMF decode (NicFW source bk4819/dtmf.c:70–74, core/timers.c:230). Settings block =
+# NicFW defaults (as voice.scn) with dtmfDecode (+0x6E) = 2 (decode while squelch open); default 0 = off.
+# It acks REG_02 = 0, checks REG_02 bit 11, reads REG_0B and shows the digits under VFO A ("123A").
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+eeprom-set 1900 D8 2F 02 00 00 00 04 E2 0A F0 0A F0 00 00 19 40 00 00 00 64 00 00 00 00 00 1C 00 00 20 00 06 D6
+eeprom-set 1920 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+eeprom-set 1940 00 00 00 00 00 00 00 00 00 00 00 00 00 2F 00 00 00 00 00 00 14 00 00 00 00 00 00 00 04 D2 00 00
+eeprom-set 1960 00 00 00 00 00 00 4A 00 18 20 25 28 00 00 02 00 00 00 00 35 00 00 00 00 00 00 00 00 00 00 00 00
+seconds 10
+signal  4-10:144.000:-60:dcs=000
+dtmf    6.0 123A
+expect-bk-read 6.0-6.1 02 0800
+expect-bk-read 6.0-6.1 0B 0100
+expect-bk-read 6.6-6.7 0B 0A00
+expect-wire-screen 9.0 ff8c56fc28d51496

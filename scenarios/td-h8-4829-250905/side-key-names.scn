@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# H8 side keys by name: top = P3.4 (slot 1), side1 = light = P3.3 (slot 2),
+# side2 = P3.2 (slot 3). With the factory defaults, a short top press does nothing and side2 opens FM radio.
+board   td-h8b
+app     ${IMAGES}/td-h8/stock/4829-250905.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 9.5
+key     6.2 top 0.2
+key     6.9 side2 0.2
+expect-screen 6.7 d31ff8f67ac4d1b9  # top (default "none"): still the VFO screen (boot.scn hash)
+expect-screen 9.3 fa1e95bb33d4d03d  # side2 (default "radio"): FM radio, about 1.6 s after release
+expect-no-notes

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The command line: run an image, then print a report.
+//! The command line: run an image or a scenario, then print a report.
 
 use crate::board::{key, BootMap, Board, Machine};
 use crate::png;
 use std::collections::BTreeMap;
 
-const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]
+const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]\n       tidemu --scenario FILE.scn [MORE.scn ...] [--update] [--verbose] [--jobs N]   (see src/scenario.rs)
   --board NAME           td-h3 (default) | td-h8b | td-h8a (alias tid-700): pin map and RF chip (src/boards.rs)
   --font FILE            GT21L16S2Y image; nicsure's 0x1FFE00-byte dump is unshifted
                          automatically (--font-raw to skip)
@@ -30,7 +30,7 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]
   --uart0-tcp ADDR       bridge UART0 (BLE) likewise
   --realtime             pace emulated time to the wall clock
   --timing PC            main-loop pass (PC = loop top), longest EA=0 window, handler runs, latency bound (src/timing.rs)
-  --profile-out FILE     exclusive system clocks by PC
+  --profile-out FILE     exclusive system clocks by PC; scenarios require --timing PC and one file
   --remote-oracle T      NicFW: send 4A at T s, check mirrored fill records against the glass
   --signal SPEC          on-air signal T0-T1:MHZ:DBM[:ctcss=HZ|:dcs=NNN][:width=HZ], repeatable
                          (T1 empty = forever), e.g. --signal 2-6:144.000:-70:ctcss=88.5
@@ -75,6 +75,21 @@ fn screenshot(m: &Machine, path: &str, full: bool) -> Result<(), String> {
     std::fs::write(path, png::encode_rgb(w, h, &rgb, 3)).map_err(|e| format!("{path}: {e}"))
 }
 
+/// One scenario file's result.
+enum Ran {
+    Skipped(String),
+    Done(crate::scenario::Outcome),
+}
+
+/// How many scenarios run at once: --jobs, else $TIDEMU_JOBS, else 4.
+fn scenario_jobs(flag: Option<&String>) -> Result<usize, String> {
+    let env = std::env::var("TIDEMU_JOBS").ok();
+    match flag.or(env.as_ref()) {
+        Some(v) => v.parse().ok().filter(|n| *n > 0).ok_or(format!("--jobs / TIDEMU_JOBS: a positive number, not {v:?}")),
+        None => Ok(std::thread::available_parallelism().map_or(1, |n| n.get()).min(4)),
+    }
+}
+
 /// Run the command line with these arguments (without the program name).
 pub fn run(args: Vec<String>) -> Result<(), String> {
     let mut opt: BTreeMap<String, String> = BTreeMap::new();
@@ -82,10 +97,14 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     while i < args.len() {
         let a = &args[i];
         if !a.starts_with("--") {
+            if a.ends_with(".scn") {
+                i += 1;
+                continue;
+            }
             return Err(format!("unexpected {a}\n{USAGE}"));
         }
         let k = a[2..].to_string();
-        let flag = (k.starts_with("trace") && k != "trace-calls") || matches!(k.as_str(), "call-log" | "verbose" | "log-pins" | "realtime" | "full-canvas" | "font-raw" | "profile" | "boot-fix" | "no-wdt-reset" | "log-rssi" | "fm-sda-low" | "skirt" | "help");
+        let flag = (k.starts_with("trace") && k != "trace-calls") || matches!(k.as_str(), "call-log" | "update" | "verbose" | "log-pins" | "realtime" | "full-canvas" | "font-raw" | "profile" | "boot-fix" | "no-wdt-reset" | "log-rssi" | "fm-sda-low" | "skirt" | "help");
         if flag {
             opt.insert(k, String::new());
             i += 1;
@@ -94,6 +113,64 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             opt.insert(k, v.clone());
             i += 2;
         }
+    }
+    if opt.contains_key("diagnostic-out") && opt.contains_key("scenario") {
+        return Err("--diagnostic-out requires a headless --app run".into());
+    }
+    if let Some(first) = opt.get("scenario").cloned() {
+        // All .scn arguments (the first one is the --scenario value).
+        let mut files = vec![first.clone()];
+        files.extend(args.iter().filter(|a| a.ends_with(".scn") && **a != first).cloned());
+        let measurement = opt.get("profile-out").map(|path| -> Result<_, String> {
+            let pc = opt.get("timing").ok_or("scenario --profile-out requires --timing PC")?;
+            Ok((parse_num(pc)? as u16, std::path::Path::new(path)))
+        }).transpose()?;
+        if measurement.is_some() && files.len() != 1 {
+            return Err("scenario --profile-out requires exactly one scenario".into());
+        }
+        let update = opt.contains_key("update");
+        let run_one = |f: &str| -> Result<Ran, String> {
+            let mut sc = crate::scenario::Scenario::load(std::path::Path::new(f))?;
+            if let Some(why) = sc.skip {
+                return Ok(Ran::Skipped(why));
+            }
+            sc.movx_ri_p2 = opt.get("movx-ri-page").map(|v| v == "p2").unwrap_or(false);
+            sc.trace_bk = opt.contains_key("trace-bk");
+            if let Some(v) = opt.get("settle-us") {
+                sc.settle_us = Some(parse_num(v)? as f64);
+            }
+            if let Some(v) = opt.get("eeprom-twr-ms") {
+                sc.eeprom_twr = Some(parse_num(v)? as f64 / 1000.0);
+            }
+            sc.run_measured(key, update, measurement).map(Ran::Done)
+        };
+        // --update rewrites the scenario files, and the same file may be listed twice: one at a time.
+        let jobs = if update { 1 } else { scenario_jobs(opt.get("jobs"))? };
+        let (mut pass, mut fail, mut skipped) = (0, 0, 0);
+        crate::pool::run_ordered(&files, jobs, |f| run_one(f), |f, ran| -> Result<(), String> {
+            let o = match ran? {
+                Ran::Skipped(why) => {
+                    println!("skip {f}: {why}");
+                    skipped += 1;
+                    return Ok(());
+                }
+                Ran::Done(o) => o,
+            };
+            println!("{} {f} ({} passed, {} failed)", if o.failed == 0 { "ok  " } else { "FAIL" }, o.passed, o.failed);
+            for l in &o.lines {
+                if l.contains("FAIL") || update || opt.contains_key("verbose") {
+                    println!("{l}");
+                }
+            }
+            pass += o.passed;
+            fail += o.failed;
+            Ok(())
+        })?;
+        println!("scenarios: {} files, {pass} expectations passed, {fail} failed, {skipped} skipped", files.len());
+        if pass + fail == 0 && skipped == 0 {
+            return Err("no scenarios ran".into()); // an empty run must not pass
+        }
+        return if fail == 0 { Ok(()) } else { Err("scenario failures".into()) };
     }
     if opt.contains_key("help") || !opt.contains_key("app") {
         return Err(USAGE.into());

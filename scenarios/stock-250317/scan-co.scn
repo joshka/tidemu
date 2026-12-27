@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 250317 VFO scan (3 long), default Scan Mode CO: scans down in 2.5 kHz steps, stops and opens audio on a
+# carrier, resumes some seconds after the carrier drops.
+app     ${IMAGES}/td-h3/stock/250317.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 30
+signal  0-20:136.000:-60
+key     6.0 3 2.5
+expect-pin 12.0-14.0 AMP 1
+expect-wire-screen 16.0 82eb4983973cf93f  # stopped on 136.00250 with S-meter
+expect-pin 19.9-20.2 AMP 0
+expect-wire-screen 28.0 925e4d613c25c3c5  # scanning again, wrapped to the top of the band

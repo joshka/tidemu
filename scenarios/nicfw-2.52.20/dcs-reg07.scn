@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20 REG_07 question: its DCS path writes REG_07 = 0x2775 (CTC2 mode), so CTC1
+# keeps whatever the last CTCSS tune set (here 88.5 Hz, REG_07 = 0x0723). VFO A = 144.000 CTCSS 88.5 (0x0375),
+# VFO B = 144.000 DCS D023N (0x8013); records are big-endian. Boot on A, press hash (#) to swap to B.
+# Default model: D023 opens (the emulator doesn't tie CDCSS decode to CTC1). Nobody has checked a radio.
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+eeprom-set 0000 00 DB BA 00 00 DB BA 00 03 75 00 00 00 00 00 00 00 00 00 00 54 45 53 54 00 00 00 00 00 00 00 00
+eeprom-set 0020 00 DB BA 00 00 DB BA 00 80 13 00 00 00 00 00 00 00 00 00 00 54 45 53 54 00 00 00 00 00 00 00 00
+seconds 8
+key     4.0 hash
+signal  5.5-7:144.000:-60:dcs=023
+expect-pin    5.5-5.8 AMP 1
+expect-pin    7.0-7.3 AMP 0

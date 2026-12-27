@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20 U4 voice prompt. Settings block = NicFW's own defaults (from a blank boot)
+# with keyTones (+0x49) = 3. It sends ~(0x9F − id), MSB first, 1 ms phases.
+# Key "1" → id 1 → wire 0x61, the same byte stock sends (stock id 0x11 + 0x50 bank). See stock-240625/voice.scn.
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+eeprom-set 1900 D8 2F 02 00 00 00 04 E2 0A F0 0A F0 00 00 19 40 00 00 00 64 00 00 00 00 00 1C 00 00 20 00 06 D6
+eeprom-set 1920 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+eeprom-set 1940 00 00 00 00 00 00 00 00 00 03 00 00 00 2F 00 00 00 00 00 00 14 00 00 00 00 00 00 00 04 D2 00 00
+eeprom-set 1960 00 00 00 00 00 00 4A 00 18 20 25 28 00 00 00 00 00 00 00 35 00 00 00 00 00 00 00 00 00 00 00 00
+seconds 7
+key     5.0 1
+expect-u4 5.0-5.6 61

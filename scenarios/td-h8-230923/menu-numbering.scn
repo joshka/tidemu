@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# TD-H8 rev A 230923: item 33 is Language (H3/H8B: Brightness); the menu ends at 45 (Down from 0 wraps to 45 MIC GAIN).
+board   td-h8a
+app     ${IMAGES}/td-h8/stock/230923.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+key     6.5 menu
+key     7.0 3
+key     7.4 3
+expect-screen 8.2 eb5b15231596f207  # 33.Language / English
+key     8.4 0
+key     8.8 down
+expect-screen 9.6 f825209d9fec54fd  # 45.MIC GAIN / 15

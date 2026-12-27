@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20 frequency counter with a -60 dBm carrier: the counter reads 145.512 MHz, but RSSI raw 200 is
+# below NicFW's 219 lock threshold, so it re-arms REG_32 and stays in "Freq Count" (purple VFO). With no
+# carrier at all, the counter never finishes and the frequency doesn't change.
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 8
+fc-any-path  # NicFW counts with only the UHF path on; whether it hears 2 m that way on a radio is unmeasured
+signal  0-6:145.512:-60
+key     3.5 7 1.5
+expect-tuned  5.5 145.512
+expect-wire-screen 5.5 7e1678cf54625a8d  # "Freq Count" banner, 145.51200

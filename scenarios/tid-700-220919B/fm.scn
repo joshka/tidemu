@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# tid-700 stock 220919B: the side key on P3.2 (raw key m4.2) enters FM radio on the BK1080, tuned to 88.9 MHz
+# (BK1080 CHAN 129 = (88.9 − 76) / 0.1); UP steps to 89.0 (CHAN 130: 03=0082, then 03=8082 with TUNE).
+board   td-h8a
+app     ${IMAGES}/tid-700/stock/220919B.bin
+eeprom  blank
+seconds 8.5
+key     5.8 m4.2 0.2
+key     7.0 up 0.2
+expect-screen 6.8 9393216a8f872a65  # FM 88.9
+expect-screen 8.0 4ea8e7bb27943501  # FM 89.0
+expect-no-notes

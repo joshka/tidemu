@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# `jack-ptt T0-T1`: the jack PTT pulls P1.1 low in the window. tidemu applies it only
+# while P1.1 is a GPIO (P11CFG = 0). Stock 240625 doesn't key up from it in emulation: P1.1 is its UART1 RXD, so
+# [inferred] UART1 owns the pin, which is scenario 11's case. Line-level UART effects (a break) aren't modelled.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 13
+jack-ptt 8.0-12.0
+expect-no-pin 8.0-12.5 TX-LED-UHF 1    # no key-up from the jack
+expect-no-bk-write 8.0-12.5 30 C1FE    # RF chip never told to transmit

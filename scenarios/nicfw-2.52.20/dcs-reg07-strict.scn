@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Same as dcs-reg07.scn under the opt-in hypothesis "CDCSS decode needs CTC1 = 134.4 Hz (word 2775)".
+# Under that model NicFW never decodes DCS here, because CTC1 is 88.5 Hz from the CTCSS tune. This pins the model
+# switch, not hardware behaviour.
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+eeprom-set 0000 00 DB BA 00 00 DB BA 00 03 75 00 00 00 00 00 00 00 00 00 00 54 45 53 54 00 00 00 00 00 00 00 00
+eeprom-set 0020 00 DB BA 00 00 DB BA 00 80 13 00 00 00 00 00 00 00 00 00 00 54 45 53 54 00 00 00 00 00 00 00 00
+model   cdcss-needs-ctc1
+seconds 8
+key     4.0 hash
+signal  5.5-7:144.000:-60:dcs=023
+expect-no-pin 5.5-7 AMP 1

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# TD-H8 rev B menu numbering differs from the H3:
+# item 0 = Squelch, digit 5 = Bandwidth, Down from 5 = 4 Vox Level (H3: 4 = Step). Keys from 6.0 s (H8 ignores keys until ~5.8 s).
+board   td-h8b
+app     ${IMAGES}/td-h8/stock/4829-250905.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+key     6.5 menu
+expect-screen 7.3 7069fec3534a01f3  # 0.Squelch / 5
+key     7.5 5
+expect-screen 8.3 16557dd132901fcb  # 5.Bandwidth / Wide
+key     8.5 down
+expect-screen 9.3 30cbee68c122b7f3  # 4.Vox Level / OFF

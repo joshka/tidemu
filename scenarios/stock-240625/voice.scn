@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 U4 voice prompt. Voice is on in the factory defaults (0x0CA1 bit 0).
+# Start: P4.2 high ~9.4 ms, then 8 bits, data valid on P4.2 rising, MSB first, wire = id + 0x50.
+# Key "1": queue id 0x11 → wire 0x61, the same byte NicFW sends for "1" (~(0x9F − 1)). See nicfw-2.52.20/voice.scn.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 8
+key     6.0 1
+expect-u4 6.0-6.6 61

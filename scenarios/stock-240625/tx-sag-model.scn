@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 with the TX load model (tx-sag-model, battery.rs) instead of a fixed
+# step. Idle raw 3200 (level 1); stock keys up at APC duty 120 of 200, so the default model drops ~117 counts at once (≈ 3083, below stock's level-0 line 3106) plus a slow part, and recovers after key-down. Stock doesn't check the
+# battery during TX, so no blink or beep.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 20
+adc     8=3200
+tx-sag-model default                   # provisional figures
+key     8.0 ptta 4.0
+expect-pin    8.0-8.1 TX-LED-UHF 1     # transmitting
+expect-no-pin 8.1-20 TX-LED-UHF 1      # no low-battery blink
+expect-no-pin 8.1-20 AMP 1             # no alarm beep

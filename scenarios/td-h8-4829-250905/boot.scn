@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# TD-H8 rev B stock 4829-250905 from a blank EEPROM (board td-h8b: BK4819).
+# Logo, then the VFO screen; a BK4819 carrier on VFO A opens the audio amp.
+board   td-h8b
+app     ${IMAGES}/td-h8/stock/4829-250905.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+signal  8-9:136.050:-70
+expect-screen 2.5 9c5dda9099239d37  # TIDRADIO / TALKING TO THE WORLD logo
+expect-screen 7.0 d31ff8f67ac4d1b9  # VFO A 136.050 / VFO B 400.050
+# no expect-tuned: dual watch alternates VFO A and B every ~110 ms
+expect-pin    8-8.5 AMP 1
+expect-no-pin 9.2-10 AMP 1
+expect-no-notes

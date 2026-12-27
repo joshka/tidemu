@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 software VOX: it reads REG_64 (voice amplitude) every 10 ms and keys up when the
+# level is above the threshold table at 0x68B1 indexed by the Vox Level (EEPROM 0x0CA7 & 7). Level 1 needs
+# REG_64 > 0x04CA (0x04CA alone does nothing), so level 1 is the *least* sensitive. TX starts ~56 ms after the voice
+# starts and ends ~3.6 s after it stops: ~3 s on, then a 24-byte FSK burst (59=2828, 5D=1700; 220 ms at 1200 Bd) and key-down on its
+# TX-done IRQ (was 4.3 s before the FSK model raised TX done). Settings block = stock factory defaults with 0x0CA7 = 0x41 (Vox Level 1);
+# with only this block valid stock skips the factory-defaults write and runs on VFO B (400.050 MHz).
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+eeprom-set 0CA0 C2 45 2C 84 01 01 01 41 00 05 02 82 04 03 02 11
+seconds 14
+voice   5-6 0x04CA                     # at the threshold: no TX
+voice   7-9 0x04CB
+expect-bk-read 5-6 64 04CA
+expect-no-bk-write 5-6.5 30 C1FE
+expect-bk-write 7.04-7.07 30 C1FE      # TX
+expect-pin    7.04-7.07 UHF-TX-EN 0
+expect-bk-write 12.0-12.1 59 2828      # the key-up FSK burst
+expect-pin    12.577-12.6 UHF-TX-EN 1  # TX done (12.267 s) + ~0.3 s: 12.579 s

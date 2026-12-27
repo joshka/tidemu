@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# TD-H8 rev B stock 4829-250905: P3.0-column keys and the U4 voice wire on P5.5/P5.4.
+# Boot sends the voice-chip byte 0x6C (same as the H3 boot prompt, id 0x1C + 0x50). `ab` (code 0x19) swaps VFO A/B;
+# `bt` (0x18) is the Bluetooth on/off key.
+board   td-h8b
+app     ${IMAGES}/td-h8/stock/4829-250905.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+expect-u4 5.5-6.2 6C
+key     7.0 ab 0.2
+expect-screen 7.8 ec3205dceaa37e09  # VFO B (400.050) selected
+key     8.5 bt 0.2
+expect-screen 9.6 de87bf4298006be9  # Bluetooth off: the BT icon is gone

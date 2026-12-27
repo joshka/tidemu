@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 boot gate: with battery raw <= 2807 it loops with WDT kicks and
+# never starts the radio. Raw 2700 for 6 s, then 2808: the BK4819 init starts 3.6 s after the step (9.62 s; a normal
+# boot does it at 4.01 s). A 2807 boot stays dark (checked by hand: no LCD, no BK writes).
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 11
+adc     8=2700
+battery 6-6 2808-2808
+expect-no-bk-write 0-6 00 8000
+expect-bk-write 9.6-9.65 00 8000       # BK4819 soft reset: boot continues

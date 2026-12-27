@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# `expect-pwm T CH DUTY` (16-bit duty register, XSFR 0xF140 + 2·CH): stock keys up at APC (PWM1) duty 120 of period
+# 200. At key-down stock leaves the register at 120 (the PA is off by other means), so this checks the
+# register, not the output. The H3 backlight is PWM0, at full duty (200) after boot.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 13
+key     8.0 ptta 4.0
+expect-pwm 7.5 1 0                     # before key-up
+expect-pwm 10.0 1 120                  # transmitting
+expect-pwm 12.5 1 0x0078               # after key-down: register unchanged
+expect-pwm 5.0 0 200                   # backlight full

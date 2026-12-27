@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# TD-H8 rev B 4829-250905 long presses: long * starts scan
+# (VFO steps down 2.5 kHz at a time, from about 0.3 s after release), EXIT stops it, long # locks (lock icon).
+board   td-h8b
+app     ${IMAGES}/td-h8/stock/4829-250905.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 13
+key     6.2 star 2.0
+key     9.6 exit 0.2
+key     10.5 hash 1.5
+expect-screen 9.0 a14c9ea1ae7ed9d9  # scanning: 136.04250
+expect-screen 12.5 0580ef79eab71cab  # stopped, locked: lock icon
+expect-no-notes

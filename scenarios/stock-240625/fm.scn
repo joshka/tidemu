@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 FM radio on the RDA5807 model. Blank EEPROM.
+# Menu then 8 toggles FM radio. Stock uses only the sequential address 0x20/0x21, never 0x22.
+# Start: 02=92E1, 02=D2E1, soft reset, init table, 200 ms, then tune 03 = ch<<6 | 0x18 (76–108 MHz band, 100 kHz).
+# A long 3 starts a software scan (downwards, 100 kHz per ~233 ms) that reads REG_0A/0B and stops on
+# a station with REG_0B RSSI >= 17; RSSI 16 is passed over (checked by hand, see docs).
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 16
+fm-station 88.0:17
+key     6.0 menu 0.2
+key     7.0 8 0.2
+expect-rda    7.6-7.8 02 0002          # soft reset
+expect-rda    7.7-7.8 05 C3AD          # init table: volume 13
+expect-rda    7.9-8.0 03 2058          # tune 88.9 MHz (factory FM frequency)
+expect-fm     9.0 88.9 audible
+expect-audible 9.0 1                   # amp on, RDA unmuted (src/audio.rs)
+expect-wire-screen 9.0 0cb8470783a23f3f
+key     10.0 3 2.0                     # long 3: scan down
+expect-rda    11.5-11.7 03 2018        # first scan step 88.8
+expect-rda    13.4-13.5 03 1E18        # 88.0: the station
+expect-fm     15.5 88.0 audible        # the scan stopped there
+expect-wire-screen 15.5 513f4c7879b3b2d6

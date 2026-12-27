@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# `power-cycle` and `expect-eeprom`: a byte set before
+# boot survives a battery pull at 3.0 s; the second boot comes up to the same VFO screen as boot.scn, and one reset
+# isn't counted as a note (a deliberate power cycle).
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+eeprom-set 1FE0 5A A5
+seconds 8.5
+power-cycle 3.0
+expect-eeprom 2.0 1FE0 5A A5
+expect-eeprom 1FE0 5A A5
+expect-wire-screen 4.5 52711a6f07272f13  # TIDRADIO logo again, 1.5 s into the second boot
+expect-wire-screen 8.0 94b5f05f0678d60b  # VFO screen after the second boot (same hash as boot.scn at 5.5 s)
+expect-no-notes

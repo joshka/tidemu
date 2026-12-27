@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 from a blank EEPROM: writes factory defaults, shows the logo, then the VFO screen.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 6
+expect-wire-screen 1.5 52711a6f07272f13  # TIDRADIO logo
+expect-wire-screen 5.5 94b5f05f0678d60b  # VFO A 136.050 / VFO B 400.050
+expect-no-notes

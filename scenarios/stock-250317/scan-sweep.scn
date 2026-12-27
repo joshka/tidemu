@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# F9 sweep model on stock 250317's VFO scan (3 long): a raised noise floor with jitter, the default 1 ms RSSI
+# settle, and a write count proving the scan retuned; the carrier still stops it (as scan-co.scn).
+app     ${IMAGES}/td-h3/stock/250317.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 16
+noise-floor -120
+jitter  3
+skirt
+settle-us 1000
+signal  0-20:136.000:-60
+key     6.0 3 2.5
+expect-bk-write-count 8.5-11.5 38 >= 10           # 14 seen: stock retunes every ~0.2 s
+expect-pin 12.0-14.0 AMP 1

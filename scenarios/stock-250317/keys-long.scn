@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 250317 key map, VFO mode: * long = keypad lock (and unlock), 1 long =
+# frequency/tone scanner, # short = A/B, * short = DTMF entry.
+app     ${IMAGES}/td-h3/stock/250317.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 24
+key     6.0 * 2.8
+expect-wire-screen 9.2 8c7ef9a2c8ef3641  # lock icon
+key     9.5 * 2.8
+expect-wire-screen 12.6 94b5f05f0678d60b  # unlocked
+key    13.0 1 2.8
+expect-wire-screen 16.0 8b0113cc3b8c334d  # Scan Freq screen
+key    16.5 exit
+key    18.0 hash
+expect-wire-screen 18.8 90d08529436bc2ab  # B selected (400.05000 large)
+key    19.5 hash
+key    21.0 *
+expect-wire-screen 21.8 1c41f926579baffd  # DTMF entry

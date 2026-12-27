@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 audio path (src/audio.rs). Key beep on Menu: REG_47 = 6040 (BK AF muted), ~19 ms,
+# P4.3 on, P4.6 square wave of 80 edges = 40 cycles, P4.3 off, ~28 ms, REG_47 restored. With the default CPU model
+# (2 Tsys per cycle) the beep is 1654 Hz for 23.9 ms. It's a busy loop, so both scale with the cycle model
+# (1 Tsys per cycle: 3309 Hz, 11.9 ms) [inferred until M6 measures cycle timing].
+# The speaker is audible while the squelch is open (amp + REG_30 AF DAC + REG_47 FM) and not after it closes.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+key     6.0 menu 0.2
+expect-bk-write 6.39-6.41 47 6040      # mute BK AF first
+expect-pin      6.41-6.43 AMP 1        # then the amp
+expect-beep     6.41-6.43 1600-1700 22-26
+expect-pin      6.44-6.46 AMP 0
+expect-bk-write 6.47-6.49 47 6140      # restore after the amp is off
+key     7.0 exit 0.2
+signal  8-9:136.050:-60
+expect-audible  8.5 1
+expect-audible  9.5 0

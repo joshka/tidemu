@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20 serial protocol: ping, EEPROM block read, remote mode on (4A ack + LED record).
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 5
+uart1   3.0 01
+expect-uart1-hex 3.1 01
+uart1   3.2 30 FF
+expect-uart1-hex 3.4 30
+uart1   4.0 4A
+expect-uart1-hex 4.2 4A 70

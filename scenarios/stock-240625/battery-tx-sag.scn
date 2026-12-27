@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 and TX sag (neither firmware checks the battery during TX). Raw 3150 (level 1) idle and
+# 3050 (level 0) while transmitting: no low-battery blink or beep during or after a 4 s TX.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 20
+adc     8=3150
+tx-sag  100
+key     8.0 ptta 4.0
+expect-pin    8.0-8.1 TX-LED-UHF 1     # transmitting
+expect-no-pin 8.1-20 TX-LED-UHF 1      # no low-battery blink
+expect-no-pin 8.1-20 AMP 1             # no alarm beep

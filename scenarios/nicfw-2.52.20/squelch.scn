@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20: on a blank EEPROM the default VFO receives DCS D000 (REG_51 = 0x814A CDCSS mode,
+# REG_08 = Golay = 0x63A800). A plain carrier and a wrong code stay squelched; D000 opens (S8, -060).
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 11
+signal  3.5-4.5:144.000:-60
+expect-no-pin 3.5-4.5 AMP 1
+signal  5-6:144.000:-60:dcs=023
+expect-no-pin 5-6 AMP 1
+signal  7-9:144.000:-60:dcs=000
+expect-pin    7.0-7.3 RX-LED-VHF 1
+expect-pin    7.0-7.3 AMP 1
+expect-wire-screen 8.0 1ad71bbd30db6024  # S8 -060/-110 RX
+expect-pin    9.0-9.3 AMP 0
+expect-level  10.5 RX-LED-VHF 0

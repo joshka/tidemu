@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625: Menu opens "0. Bandwidth / Wide"; Exit closes it; digit 5 starts frequency entry.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+key     6.0 menu
+expect-wire-screen 6.8 48d2c34960d7f867  # menu item 0
+key     7.5 exit
+expect-wire-screen 8.3 94b5f05f0678d60b  # back to VFO screen
+key     8.6 5
+expect-wire-screen 9.4 aacbf2d480716b89  # frequency entry "5"

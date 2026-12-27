@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20 frequency counter (long-press 7 in VFO mode; lpActionTable[7] = LP_FREQCOUNT, NicFW source).
+# REG_32 = 0x4001 (0.4 s); NicFW polls REG_0D until bit 15 clears, reads 0E, retunes, and stays on the
+# frequency if RSSI raw > 219 (≈ -50.5 dBm). A -45 dBm carrier on 145.512 MHz locks and leaves "Freq Count".
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 8
+fc-any-path  # NicFW counts with only the UHF path on; whether it hears 2 m that way on a radio is unmeasured
+signal  0-:145.512:-45
+key     3.5 7 1.5
+expect-tuned  3.4 144.000
+expect-tuned  7.5 145.512
+expect-wire-screen 7.5 0c9385f8a0518439  # VFO-A 145.51200, normal colours (counter finished)

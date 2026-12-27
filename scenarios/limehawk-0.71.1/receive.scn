@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# limehawk's TD-H3 firmware 0.71.1 (MIT, https://github.com/limehawk/td-h3-fw). Anyone can run this one:
+# `make fetch-limehawk` downloads the release and checks its sha256. No font dump needed.
+# It boots, and a -70 dBm carrier on its default frequency lights the RX LED and opens the amplifier.
+app     ${DOWNLOADS}/td-h3-fw-0.71.1.bin
+eeprom  blank
+adc     8=3700                         # 7.6 V
+seconds 6
+signal  3-4.5:146.520:-70
+expect-tuned  2.5 146.520
+expect-screen 2.5 a097fd52c6a58608
+expect-pin    3.0-3.5 RX-LED-UHF 1
+expect-pin    3.0-3.5 AMP 1
+expect-screen 4.0 71b7be1816c7c376
+expect-pin    4.5-5.5 RX-LED-UHF 0
+expect-no-tx  2.5                    # the boot beep before that uses the chip's transmit audio, amplifier off

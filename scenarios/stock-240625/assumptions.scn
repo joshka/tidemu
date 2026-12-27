@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 first boot (blank EEPROM, 161 page writes) under the AT24C64 write-cycle model, and the
+# unverified model assumptions it relies on (board::ASSUMPTIONS).
+app     ${IMAGES}/td-h3/stock/240625.bin
+font ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 6
+expect-wire-screen 5.5 94b5f05f0678d60b  # VFO screen: the EEPROM init survived tWR 2.5 ms
+expect-no-notes                     # no NACK hang (watchdog reset), no I²C/tNXT timing notes
+expect-assumption-max wdt-period 25 # longest watchdog clear gap 18% of the period
+expect-assumption-max ta-window-wide 0

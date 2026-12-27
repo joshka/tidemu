@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625: a -70 dBm carrier on 136.050 MHz opens squelch (RX LED P1.0, amp P4.3), then closes.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 10
+signal  7-8.5:136.050:-70
+expect-pin    7.0-7.3 RX-LED-UHF 1
+expect-pin    7.0-7.3 AMP 1
+expect-wire-screen 8.0 d710738b02058609  # signal bars + RX arrow
+expect-pin    8.5-8.8 AMP 0
+expect-pin    8.5-8.8 RX-LED-UHF 0
+expect-level  9.5 AMP 0
+expect-no-pin 8.8-10 AMP 1

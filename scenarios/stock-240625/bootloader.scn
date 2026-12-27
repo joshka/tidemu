@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Stock 240625 behind the real bootloader (h3bootloader.bin, first byte restored with "fix"). No key held, so the
+# bootloader hands off at once (BOOTCON = 0xAA, SWRST). The bootloader writes SFRS (0x92) = 0, so this also checks
+# SFRS is modelled: one software reset, then the normal VFO screen.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+boot    ${IMAGES}/td-h3/bootloader/h3bootloader.bin fix
+eeprom  blank
+seconds 6
+expect-wire-screen 5.5 94b5f05f0678d60b  # VFO screen, same as boot.scn
+expect-no-unknown-sfr  # SFRS (0x92) written by the bootloader is modelled

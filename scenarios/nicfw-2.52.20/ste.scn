@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20 STE (bk4819/rssi.c:74: squelch closes when settings.ste & 1 and REG_0C bit 11). Settings block =
+# NicFW defaults with ste (+0x4A) = 1. The amp goes off ~1 ms after the 55 Hz tail starts. With the default ste = 0
+# it stays on until ~180 ms after the carrier ends.
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+eeprom-set 1900 D8 2F 02 00 00 00 04 E2 0A F0 0A F0 00 00 19 40 00 00 00 64 00 00 00 00 00 1C 00 00 20 00 06 D6
+eeprom-set 1920 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+eeprom-set 1940 00 00 00 00 00 00 00 00 00 00 01 00 00 2F 00 00 00 00 00 00 14 00 00 00 00 00 00 00 04 D2 00 00
+eeprom-set 1960 00 00 00 00 00 00 4A 00 18 20 25 28 00 00 00 00 00 00 00 35 00 00 00 00 00 00 00 00 00 00 00 00
+seconds 9
+signal  4-8:144.000:-60:dcs=000
+ste     7.5
+expect-no-pin 5-7.5 AMP 0
+expect-pin    7.5-7.52 AMP 0

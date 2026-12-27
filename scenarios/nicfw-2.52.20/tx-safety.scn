@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# NicFW 2.52.20 key-up/key-down on VFO A 144.000 (blank EEPROM): its order (paths off → BK TX regs → one TX
+# path → APC 1 → 30=C1FE → ramp 1/ms) is the one TX rule 5 copies, so expect-tx-safety passes.
+app     ${IMAGES}/td-h3/nicfw/2.52.20.bin
+font ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 9
+key     6.0 ptta 1.5
+expect-bk-write 6.0-6.3 30 C1FE   # keyed up
+expect-tx-unsafe 1.0 hold 15 "after the previous rise"   # ramps +1 per ~0.66 ms (emulated), faster than TX rule 5 allows
+expect-tx-unsafe 1.0 hold 15 "after the TX path went low"   # starts ramping ~10.8 ms after the path, inside the 15 ms hold
