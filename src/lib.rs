@@ -16,6 +16,7 @@ pub mod cli;
 pub mod cpu;
 pub mod diag;
 pub mod host;
+pub mod mdu;
 pub mod oracle;
 pub mod png;
 pub mod pool;

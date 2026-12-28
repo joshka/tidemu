@@ -76,6 +76,10 @@ A probe image tried these on one TD-H3, in December 2026:
 | `MOVX A,@R0`, reading | used page 0 with all six settings of P2, DPH0, DPH1 and DPS that were tried. The manual says DPH. | page 0; `--movx-ri-page` has the other two |
 | `MOVX @Ri,A`, writing | not tried, and neither was `@R1`. The manual's example, which uses DPH, is a write. | page 0 as well, inferred from the reads. A write to another page would change other data than on the radio. |
 | Second data pointer | selecting, stepping and toggling work as in the manual | the same. Toggling after `JMP @A+DPTR` wasn't tried. |
+| Multiply/divide unit | all five operations give the manual's results | the same, ready after the manual's number of clocks. Tries with too little waiting fit those for both divisions, the multiplication and one shift. |
+| The same, read too early | half-finished results | every result reads as something wrong, but not the same thing |
+| Dividing by zero, or writing the operands in another order | not tried | A division by zero takes the usual time and sets MDOV, but its result means nothing. An order that isn't in the manual starts nothing, except that `ARCON` always starts a shift. |
+| MD2 and MD3 after a 16-bit division | changed | unchanged |
 
 ## FM broadcast on the TD-H3
 

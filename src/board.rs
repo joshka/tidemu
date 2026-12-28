@@ -7,6 +7,7 @@ use crate::cpu::{Bus, Cpu};
 use crate::boards::{BoardConfig, Fm, Pin, Rf, TD_H3};
 use crate::assumptions::assumption;
 use crate::chip::{bk4819::*, eeprom::*, font_rom::FontRom, i2c::*, lcd::Lcd};
+use crate::mdu::Mdu;
 use crate::tx_safety::TxSample;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -76,11 +77,10 @@ fn banked(a: u8) -> bool {
 }
 /// BANK1 registers that exist ([S17] §2.5 BANK1 table): FUNCCR1 0xE2, PCON1 0xE3, SCON2/SBUF2 0xE4/E5,
 /// SCON3/SBUF3 0xE6/E7, MD0–MD5 0xE9–EE, ARCON 0xEF. The other banked BANK1 addresses are "--".
-/// None are modelled; accesses are noted.
+/// MD0-MD5 and ARCON are in `mdu.rs`. The others aren't modelled; accesses are noted.
 fn bank1_name(a: u8) -> Option<&'static str> {
     Some(match a {
         0xE2 => "FUNCCR1", 0xE3 => "PCON1", 0xE4 => "SCON2", 0xE5 => "SBUF2", 0xE6 => "SCON3", 0xE7 => "SBUF3",
-        0xE9 => "MD0", 0xEA => "MD1", 0xEB => "MD2", 0xEC => "MD3", 0xED => "MD4", 0xEE => "MD5", 0xEF => "ARCON",
         _ => return None,
     })
 }
@@ -244,8 +244,8 @@ pub struct Board {
     pub sfr: [u8; 128],
     /// BANK1 SFR storage for banked addresses 0xD0..0xFF (SFRS = 1).
     pub sfr_page1: [u8; 48],
-    // Only the sequential MD0..MD5 unsigned 32/16 divide is modelled.
-    md_next: u8,
+    /// The multiply/divide unit (BANK1 0xE9..0xEF).
+    pub mdu: Mdu,
     pub xram: Vec<u8>,
     pub xsfr: Vec<u8>,
     pub latch: [u8; 6],
@@ -362,7 +362,7 @@ impl Board {
             boot_next: None,
             sfr: [0; 128],
             sfr_page1: [0; 48],
-            md_next: 0,
+            mdu: Mdu::default(),
             xram: vec![0; XRAM_SIZE],
             xsfr: vec![0; 0x800],
             latch: [0xFF; 6],
@@ -563,7 +563,8 @@ impl Board {
 
     pub fn reset_regs(&mut self) {
         self.sfr = [0; 128];
-        self.md_next = 0;
+        self.sfr_page1 = [0; 48];
+        self.mdu = Mdu::default();
         self.latch = [0xFF; 6];
         self.tris = [0; 6];
         self.sfr[(CKCON - 0x80) as usize] = 0x07;
@@ -876,6 +877,7 @@ impl Board {
         let dt = x as u64;
         self.tsys_frac = x - dt as f64;
         self.tsys += dt;
+        self.mdu.instruction_done(self.tsys);
         self.timer(0, dt);
         self.timer(1, dt);
         self.wdt(dt);
@@ -1137,8 +1139,12 @@ impl Bus for Board {
 
     fn sfr_read(&mut self, a: u8, latch: bool) -> u8 {
         if self.s(SFRS) == 1 && banked(a) {
-            if (0xe9..=0xee).contains(&a) && self.md_next == 0xef {
-                return self.sfr_page1[(a - 0xd0) as usize];
+            if (0xE9..=0xEF).contains(&a) {
+                let (v, note) = self.mdu.read((a - 0xE9) as usize, self.tsys);
+                if let Some(n) = note {
+                    self.note(n);
+                }
+                return v;
             }
             let name = bank1_name(a).unwrap_or("reserved");
             self.note(format!("read of BANK1 SFR {a:#04X} ({name}, SFRS = 1): not modelled"));
@@ -1194,25 +1200,12 @@ impl Bus for Board {
             crate::diag!("[sfr] {a:#04X} <- {v:#04X}");
         }
         if self.s(SFRS) == 1 && banked(a) {
-            if a == 0xe9 || ((0xea..=0xee).contains(&a) && a == self.md_next) {
-                let md = &mut self.sfr_page1[0x19..0x1f];
-                md[(a - 0xe9) as usize] = v;
-                self.md_next = a + 1;
-                if a == 0xee {
-                    // Functional result only. The target's wait is checked in check_image.
-                    let n = u32::from_le_bytes(md[..4].try_into().unwrap());
-                    let d = u32::from(u16::from_le_bytes([md[4], md[5]]));
-                    if d == 0 {
-                        self.md_next = 0;
-                        self.note("BANK1 divide by zero: not modelled".into());
-                    } else {
-                        md[..4].copy_from_slice(&(n / d).to_le_bytes());
-                        md[4..].copy_from_slice(&((n % d) as u16).to_le_bytes());
-                    }
+            if (0xE9..=0xEF).contains(&a) {
+                if let Some(n) = self.mdu.write((a - 0xE9) as usize, v, self.tsys) {
+                    self.note(n);
                 }
                 return;
             }
-            self.md_next = 0;
             let name = bank1_name(a).unwrap_or("reserved");
             self.note(format!("write of BANK1 SFR {a:#04X} ({name}) = {v:#04X} (SFRS = 1): not modelled"));
             self.sfr_page1[(a - 0xD0) as usize] = v;
@@ -1733,8 +1726,11 @@ mod tests {
         assert!(b.unknown_sfr.is_empty() && b.notes.is_empty(), "SFRS = 0 is known and quiet");
         b.sfr_write(SCON1, 0x50);
         b.sfr_write(SFRS, 1);
-        b.sfr_write(0xEA, 0x12); // MD1 on page 1
-        assert_eq!(b.sfr_read(0xEA, false), 0x12);
+        b.sfr_write(0xEA, 0x34); // MD1
+        assert_eq!(b.sfr_read(0xEA, false), 0x34);
+        assert!(b.notes.is_empty(), "the multiply/divide unit is modelled");
+        b.sfr_write(0xE4, 0x12); // SCON2 on page 1
+        assert_eq!(b.sfr_read(0xE4, false), 0x12);
         assert_eq!(b.notes.len(), 2, "page-1 write and read are both noted");
         b.sfr_write(SFRS, 0);
         assert_eq!(b.sfr_read(SCON1, false) & 0xF0, 0x50, "page 0 SCON1 is untouched");
