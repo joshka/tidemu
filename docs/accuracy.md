@@ -124,7 +124,10 @@ its way, and says so in WCOL. The radio did that when the probe wrote two in a r
 stays 0. Also, SPSR says "sent" here whenever no byte is on its way, even right after a reset, when the manual gives 0.
 
 Pins, noise and the chip's serial number differ from the radio's. After a reset the radio's pins read what the board puts on
-them, and tidemu's undriven pins read 1. Its serial number is all 0.
+them, and tidemu's undriven pins read 1, except the keypad's rows while none of them is driven. Its serial number is all 0.
+
+On the radio those rows read low too with nothing pressed, with the CPU's pull-ups on or off. Holding `1`, `2` or `3`
+made its row read high, unless a side key held that key's column down. tidemu still reads the row low then.
 
 ## FM broadcast on the TD-H3
 

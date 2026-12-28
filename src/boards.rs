@@ -40,9 +40,10 @@ pub struct BoardConfig {
     /// `rows.len()` for "wired to ground", column index).
     pub rows: &'static [Pin],
     pub cols: &'static [Pin],
-    /// Do the rows read low while the MCU doesn't drive them? They do on a TD-H3 with nothing pressed, pull-ups on or off
+    /// Do the rows read low while the MCU drives none of them? They do on a TD-H3 with nothing pressed, pull-ups on or off
     /// [measured on one radio]. Holding 1, 2 or 3 there makes its row read high, unless a side key holds that key's
-    /// column down. This model still reads the row low. The other number keys weren't tried. Nobody has looked on an H8.
+    /// column down. This model still reads the row low. The other number keys weren't tried. With some rows driven, as in
+    /// NicFW's scan, nobody has looked, so an undriven one still reads high then. Nobody has looked on an H8 at all.
     pub rows_idle_low: bool,
     /// Logical key (the TD-H3 matrix position used by key names, `ui::keys`) → physical position.
     pub key_map: fn((usize, usize)) -> Option<(usize, usize)>,

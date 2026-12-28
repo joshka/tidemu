@@ -869,7 +869,7 @@ impl Board {
     /// Resolve the key matrix: each pressed key joins its row and column line; a group is low
     /// if any member is driven low (or is ground). `keys` hold logical (TD-H3) positions.
     fn keypad(&mut self) {
-        if self.cfg.rows_idle_low {
+        if self.cfg.rows_idle_low && self.cfg.rows.iter().all(|&(p, b)| self.drive(p, b).is_none()) {
             for &(p, b) in self.cfg.rows {
                 self.set_in(p, b, false);
             }
