@@ -16,6 +16,14 @@ Stock firmware and NicFW draw text from the radio's font chip. Give a dump of it
 cargo run --release --manifest-path workbench/Cargo.toml -- stock.bin --font fontchip.bin
 ```
 
+The radio starts with blank settings. To start with yours, give an 8 KB copy of the radio's settings memory:
+
+```sh
+cargo run --release --manifest-path workbench/Cargo.toml -- my-build.bin --eeprom settings.bin
+```
+
+Every firmware you load starts from that copy. The file is never written.
+
 To load another firmware, click the file name, press ⌘O or drop a file on the window. If the file can't be a
 firmware image, the current radio keeps running.
 
@@ -41,7 +49,7 @@ firmware wrote.
 ## Limits
 
 - It runs the TD-H3 only. Use `tidemu --tui` for the other radios.
-- The radio starts with blank settings, and they aren't saved.
+- Settings changed while the radio runs aren't saved.
 - There's no packaged app yet, only the build from source.
 - It's developed on a Mac and hasn't been tried on Linux or Windows. CI runs its tests on Linux without a window.
 

@@ -28,6 +28,8 @@ const BATTERY: u16 = 3700;
 pub struct App {
     /// Font chip contents, for firmware that draws its text from there.
     font: Vec<u8>,
+    /// Settings memory each radio starts with. Changes stay in the running radio.
+    eeprom: Vec<u8>,
     /// Images loaded so far, for the picker.
     recent: Vec<PathBuf>,
     pub session: Option<Session>,
@@ -54,9 +56,10 @@ pub struct App {
 }
 
 impl App {
-    fn new(font: Vec<u8>) -> Self {
+    fn new(font: Vec<u8>, eeprom: Vec<u8>) -> Self {
         App {
             font,
+            eeprom,
             recent: Vec::new(),
             session: None,
             trace: Default::default(),
@@ -90,7 +93,7 @@ impl App {
             if app.is_empty() || app.len() > tidemu::ui::MAX_APP {
                 return Err(format!("{} bytes isn't a TD-H3 firmware image", app.len()));
             }
-            let mut board = Board::new(&app, self.font.clone(), vec![0xff; 8192]);
+            let mut board = Board::new(&app, self.font.clone(), self.eeprom.clone());
             board.bk.log_times = true;
             Ok(Session::new(Machine::new(board)))
         };
@@ -514,20 +517,41 @@ const SCENES: &[Scene] = &[
     }),
 ];
 
-const USAGE: &str = "usage: tidemu-workbench [IMAGE.bin] [--font FILE]";
+const USAGE: &str = "usage: tidemu-workbench [IMAGE.bin] [--eeprom FILE] [--font FILE]";
+const EEPROM: usize = 8192;
 
-/// The image and the font dump. Rune reads its own options (`--snap`, `--scene`, ...) from the same line.
-fn arguments(args: impl Iterator<Item = String>) -> (Option<PathBuf>, Option<PathBuf>) {
-    let (mut image, mut font, mut option) = (None, None, None);
+#[derive(Debug, Default, PartialEq)]
+struct Arguments {
+    image: Option<PathBuf>,
+    eeprom: Option<PathBuf>,
+    font: Option<PathBuf>,
+}
+
+/// Rune reads its own options (`--snap`, `--scene`, ...) from the same line, so those are passed over.
+fn arguments(args: impl Iterator<Item = String>) -> Arguments {
+    let (mut found, mut option) = (Arguments::default(), None);
     for arg in args {
-        match option.take() {
-            Some(name) if name == "--font" => font = Some(arg.into()),
+        match option.take().as_deref() {
+            Some("--eeprom") => found.eeprom = Some(arg.into()),
+            Some("--font") => found.font = Some(arg.into()),
             Some(_) if !arg.starts_with("--") => {}
             _ if arg.starts_with("--") => option = Some(arg),
-            _ => image = Some(arg.into()),
+            _ => found.image = Some(arg.into()),
         }
     }
-    (image, font)
+    found
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn read_eeprom(path: &Path) -> Result<Vec<u8>, String> {
+    let eeprom = read(path)?;
+    if eeprom.len() != EEPROM {
+        return Err(format!("{}: {} bytes, but a TD-H3's settings memory is {EEPROM}", path.display(), eeprom.len()));
+    }
+    Ok(eeprom)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -535,13 +559,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{USAGE}");
         return Ok(());
     }
-    let (image, font) = arguments(std::env::args().skip(1));
-    let mut font = font.map(|p| std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))).transpose()?.unwrap_or_default();
+    let arguments = arguments(std::env::args().skip(1));
+    let eeprom = arguments.eeprom.as_deref().map(read_eeprom).transpose()?.unwrap_or_else(|| vec![0xff; EEPROM]);
+    let mut font = arguments.font.as_deref().map(read).transpose()?.unwrap_or_default();
     if font.len() == 0x1FFE00 {
         font = tidemu::chip::font_rom::FontRom::from_nicsure_dump(&font);
     }
-    let mut app = App::new(font);
-    if let Some(image) = image {
+    let mut app = App::new(font, eeprom);
+    if let Some(image) = arguments.image {
         app.load(&image);
     }
     AppSpec {
@@ -566,7 +591,7 @@ mod tests {
     fn app() -> App {
         let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../downloads/td-h3-fw-0.71.1.bin");
         assert!(image.exists(), "run `make fetch-limehawk` first");
-        let mut app = App::new(Vec::new());
+        let mut app = App::new(Vec::new(), vec![0xff; EEPROM]);
         app.load(&image);
         assert_eq!(app.firmware, "td-h3-fw-0.71.1.bin", "{:?}", app.message);
         app
@@ -588,8 +613,19 @@ mod tests {
     #[test]
     fn arguments_leave_runes_options_alone() {
         let parse = |line: &str| arguments(line.split(' ').map(String::from));
-        assert_eq!(parse("a.bin --snap x.png --scene live"), (Some("a.bin".into()), None));
-        assert_eq!(parse("--font f.bin --scale 2 a.bin"), (Some("a.bin".into()), Some("f.bin".into())));
+        let image = Some("a.bin".into());
+        assert_eq!(parse("a.bin --snap x.png --scene live"), Arguments { image: image.clone(), ..Default::default() });
+        let all = Arguments { image, eeprom: Some("e.bin".into()), font: Some("f.bin".into()) };
+        assert_eq!(parse("--font f.bin --scale 2 a.bin --eeprom e.bin"), all);
+    }
+
+    #[test]
+    fn the_radio_starts_with_the_settings_it_was_given() {
+        let mut app = app();
+        app.eeprom[0x123] = 0x45;
+        let image = app.loaded.clone();
+        app.load(&image);
+        assert_eq!(app.session.as_ref().unwrap().m.board.eeprom.dev.mem[0x123], 0x45);
     }
 
     #[test]
