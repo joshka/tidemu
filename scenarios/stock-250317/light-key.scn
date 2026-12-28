@@ -11,7 +11,7 @@ expect-pin    6.2-6.3 TORCH 1          # 1st press: steady on
 expect-no-pin 6.3-7.0 TORCH 0
 key     7.0 light 0.2
 expect-pin    7.30-7.40 TORCH 1        # 2nd press: strobe
-expect-pin    7.50-7.60 TORCH 0
+expect-pin    7.60-7.70 TORCH 0
 key     8.0 light 0.2
 expect-level  8.6 TORCH 0              # 3rd press: off
 expect-no-pin 8.3-9.0 TORCH 1

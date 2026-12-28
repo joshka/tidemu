@@ -10,4 +10,4 @@ key     6.0 3 2.5
 expect-pin 12.0-14.0 AMP 1
 expect-wire-screen 16.0 82eb4983973cf93f  # stopped on 136.00250 with S-meter
 expect-pin 19.9-20.2 AMP 0
-expect-wire-screen 28.0 925e4d613c25c3c5  # scanning again, wrapped to the top of the band
+expect-wire-screen 28.2 925e4d613c25c3c5  # scanning again, wrapped to the top of the band

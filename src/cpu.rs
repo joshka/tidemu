@@ -3,8 +3,9 @@
 //! auto-increment/toggle (CMS8S6990C UM §1.6-1.7). Both were tried on a TD-H3 and work as here: MOVX @DPTR, INC DPTR and
 //! MOV DPTR,# toggle, and MOVX and MOVC step. JMP @A+DPTR's toggling is from the manual only.
 //!
-//! Timing is approximate: one CPU cycle per instruction byte, plus one for a taken branch and
-//! extra cycles for MUL/DIV/MOVX/MOVC. The board multiplies by `tsys_per_cycle`.
+//! How long instructions take is in `clocks.rs`.
+
+use crate::clocks::{CLOCKS, INTERRUPT_ENTRY};
 
 /// System clock, Hz. Emulated time is counted in these.
 pub const FSYS: u64 = 48_000_000;
@@ -57,7 +58,8 @@ pub struct Cpu {
     pub in_service: u8,
     /// Stack of in-service levels for RETI.
     isr_stack: Vec<u8>,
-    pub cycles: u64,
+    /// System clocks run since the last reset.
+    pub clocks: u64,
     pub instructions: u64,
     /// Set by an illegal opcode (0xA5).
     pub fault: Option<String>,
@@ -82,7 +84,7 @@ impl Cpu {
             dps: 0,
             in_service: 0,
             isr_stack: Vec::new(),
-            cycles: 0,
+            clocks: 0,
             instructions: 0,
             fault: None,
         }
@@ -273,27 +275,26 @@ impl Cpu {
             self.isr_stack.push(self.in_service);
             self.in_service |= level_bit;
             self.pc = vec;
-            self.cycles += 4;
+            self.clocks += u64::from(INTERRUPT_ENTRY);
             return true;
         }
         false
     }
 
-    /// Execute one instruction (or take an interrupt). Returns CPU cycles used.
+    /// Execute one instruction (or take an interrupt). Returns the system clocks it takes (`clocks.rs`).
     pub fn step<B_: Bus>(&mut self, bus: &mut B_) -> u32 {
-        let c0 = self.cycles;
+        let c0 = self.clocks;
         if self.check_irq(bus) {
-            return (self.cycles - c0) as u32;
+            return (self.clocks - c0) as u32;
         }
         let op = self.fetch(bus);
-        let mut cyc: u32 = 1;
         self.instructions += 1;
         let lo = op & 0x0F;
         // Operand helper for the regular columns 0x?5..0x?F: direct, @R0, @R1, R0..R7.
         macro_rules! src {
             () => {{
                 match lo {
-                    5 => { let a = self.fetch(bus); cyc += 1; self.rd_direct(bus, a, false) }
+                    5 => { let a = self.fetch(bus); self.rd_direct(bus, a, false) }
                     6 | 7 => { let a = self.ind(lo & 1); self.iram[a as usize] }
                     _ => self.reg(lo - 8),
                 }
@@ -306,36 +307,30 @@ impl Cpu {
                 let a = self.fetch(bus);
                 let tgt = (self.pc & 0xF800) | ((o as u16 >> 5) << 8) | a as u16;
                 self.pc = tgt;
-                cyc += 1;
             }
             o if o & 0x1F == 0x11 => {
                 let a = self.fetch(bus);
                 let tgt = (self.pc & 0xF800) | ((o as u16 >> 5) << 8) | a as u16;
                 self.push_pc(self.pc);
                 self.pc = tgt;
-                cyc += 1;
             }
             0x02 => {
                 let h = self.fetch(bus) as u16;
                 let l = self.fetch(bus) as u16;
                 self.pc = (h << 8) | l;
-                cyc += 2;
             }
             0x12 => {
                 let h = self.fetch(bus) as u16;
                 let l = self.fetch(bus) as u16;
                 self.push_pc(self.pc);
                 self.pc = (h << 8) | l;
-                cyc += 2;
             }
             0x22 => {
                 self.pc = self.pop_pc();
-                cyc += 1;
             }
             0x32 => {
                 self.pc = self.pop_pc();
                 self.in_service = self.isr_stack.pop().unwrap_or(0);
-                cyc += 1;
             }
             0x03 => self.acc = self.acc.rotate_right(1),
             0x13 => {
@@ -356,7 +351,6 @@ impl Cpu {
                 let v = self.rd_direct(bus, a, true);
                 let v = if op == 0x05 { v.wrapping_add(1) } else { v.wrapping_sub(1) };
                 self.wr_direct(bus, a, v);
-                cyc += 1;
             }
             0x06 | 0x07 | 0x16 | 0x17 => {
                 let a = self.ind(op & 1) as usize;
@@ -375,9 +369,7 @@ impl Cpu {
                 }
                 if jump {
                     self.pc = Self::rel(self.pc, r);
-                    cyc += 1;
                 }
-                cyc += 2;
             }
             // JC JNC JZ JNZ SJMP
             0x40 | 0x50 | 0x60 | 0x70 | 0x80 => {
@@ -391,14 +383,11 @@ impl Cpu {
                 };
                 if jump {
                     self.pc = Self::rel(self.pc, r);
-                    cyc += 1;
                 }
-                cyc += 1;
             }
             // ADD ADDC SUBB ORL ANL XRL A,src
             0x24 | 0x34 | 0x44 | 0x54 | 0x64 | 0x94 => {
                 let v = self.fetch(bus);
-                cyc += 1;
                 self.alu(op >> 4, v);
             }
             o if (0x25..=0x2F).contains(&o) || (0x35..=0x3F).contains(&o) || (0x45..=0x4F).contains(&o)
@@ -413,7 +402,6 @@ impl Cpu {
                 let v = self.rd_direct(bus, a, true);
                 let r = match op { 0x42 => v | self.acc, 0x52 => v & self.acc, _ => v ^ self.acc };
                 self.wr_direct(bus, a, r);
-                cyc += 1;
             }
             0x43 | 0x53 | 0x63 => {
                 let a = self.fetch(bus);
@@ -421,34 +409,29 @@ impl Cpu {
                 let v = self.rd_direct(bus, a, true);
                 let r = match op { 0x43 => v | d, 0x53 => v & d, _ => v ^ d };
                 self.wr_direct(bus, a, r);
-                cyc += 2;
             }
             0x72 | 0xA0 | 0x82 | 0xB0 => {
                 let bit = self.fetch(bus);
                 let v = self.rd_bit(bus, bit, false);
                 let c = self.cy();
                 self.set_cy(match op { 0x72 => c | v, 0xA0 => c | !v, 0x82 => c & v, _ => c & !v });
-                cyc += 1;
             }
             0x73 => {
                 self.pc = (self.acc as u16).wrapping_add(self.dptr());
                 if self.dps & 0x20 != 0 { self.dps ^= 1 }
-                cyc += 1;
             }
-            0x74 => { self.acc = self.fetch(bus); cyc += 1 }
+            0x74 => { self.acc = self.fetch(bus) }
             0x75 => {
                 let a = self.fetch(bus);
                 let d = self.fetch(bus);
                 self.wr_direct(bus, a, d);
-                cyc += 2;
             }
-            0x76 | 0x77 => { let d = self.fetch(bus); let a = self.ind(op & 1); self.iram[a as usize] = d; cyc += 1 }
-            0x78..=0x7F => { let d = self.fetch(bus); self.set_reg(op - 0x78, d); cyc += 1 }
+            0x76 | 0x77 => { let d = self.fetch(bus); let a = self.ind(op & 1); self.iram[a as usize] = d }
+            0x78..=0x7F => { let d = self.fetch(bus); self.set_reg(op - 0x78, d) }
             0x83 => {
                 let a = self.acc as u16;
                 let pc = self.pc;
                 self.acc = bus.code(pc.wrapping_add(a));
-                cyc += 2;
             }
             0x84 => {
                 if self.b == 0 {
@@ -460,51 +443,43 @@ impl Cpu {
                     self.b = r;
                     self.psw &= !(OV | CY);
                 }
-                cyc += 3;
             }
             0x85 => {
                 let s = self.fetch(bus);
                 let d = self.fetch(bus);
                 let v = self.rd_direct(bus, s, false);
                 self.wr_direct(bus, d, v);
-                cyc += 2;
             }
             0x86 | 0x87 => {
                 let d = self.fetch(bus);
                 let v = self.iram[self.ind(op & 1) as usize];
                 self.wr_direct(bus, d, v);
-                cyc += 1;
             }
             0x88..=0x8F => {
                 let d = self.fetch(bus);
                 let v = self.reg(op - 0x88);
                 self.wr_direct(bus, d, v);
-                cyc += 1;
             }
             0x90 => {
                 let h = self.fetch(bus) as u16;
                 let l = self.fetch(bus) as u16;
                 self.set_dptr((h << 8) | l);
                 if self.dps & 0x20 != 0 { self.dps ^= 1 }
-                cyc += 2;
             }
             0x92 => {
                 let bit = self.fetch(bus);
                 let c = self.cy();
                 self.wr_bit(bus, bit, c);
-                cyc += 1;
             }
             0x93 => {
                 let a = self.dptr().wrapping_add(self.acc as u16);
                 self.acc = bus.code(a);
                 self.dptr_post(true);
-                cyc += 2;
             }
             0xA2 => {
                 let bit = self.fetch(bus);
                 let v = self.rd_bit(bus, bit, false);
                 self.set_cy(v);
-                cyc += 1;
             }
             0xA3 => {
                 let v = self.dptr().wrapping_add(1);
@@ -517,7 +492,6 @@ impl Cpu {
                 self.b = (r >> 8) as u8;
                 self.psw &= !(OV | CY);
                 if r > 0xFF { self.psw |= OV }
-                cyc += 3;
             }
             0xA5 => {
                 self.fault = Some(format!("illegal opcode 0xA5 at {:#06X}", self.pc.wrapping_sub(1)));
@@ -527,19 +501,16 @@ impl Cpu {
                 let v = self.rd_direct(bus, s, false);
                 let a = self.ind(op & 1);
                 self.iram[a as usize] = v;
-                cyc += 1;
             }
             0xA8..=0xAF => {
                 let s = self.fetch(bus);
                 let v = self.rd_direct(bus, s, false);
                 self.set_reg(op - 0xA8, v);
-                cyc += 1;
             }
             0xB2 => {
                 let bit = self.fetch(bus);
                 let v = self.rd_bit(bus, bit, true);
                 self.wr_bit(bus, bit, !v);
-                cyc += 1;
             }
             0xB3 => { let c = self.cy(); self.set_cy(!c) }
             // CJNE
@@ -554,26 +525,21 @@ impl Cpu {
                 self.set_cy(lhs < rhs);
                 if lhs != rhs {
                     self.pc = Self::rel(self.pc, r);
-                    cyc += 1;
                 }
-                cyc += 2;
             }
             0xC0 => {
                 let a = self.fetch(bus);
                 let v = self.rd_direct(bus, a, false);
                 self.push(v);
-                cyc += 1;
             }
             0xD0 => {
                 let a = self.fetch(bus);
                 let v = self.pop();
                 self.wr_direct(bus, a, v);
-                cyc += 1;
             }
             0xC2 | 0xD2 => {
                 let bit = self.fetch(bus);
                 self.wr_bit(bus, bit, op == 0xD2);
-                cyc += 1;
             }
             0xC3 => self.set_cy(false),
             0xD3 => self.set_cy(true),
@@ -584,7 +550,6 @@ impl Cpu {
                 let acc = self.acc;
                 self.wr_direct(bus, a, acc);
                 self.acc = v;
-                cyc += 1;
             }
             0xC6 | 0xC7 => {
                 let a = self.ind(op & 1) as usize;
@@ -612,9 +577,7 @@ impl Cpu {
                 self.wr_direct(bus, a, v);
                 if v != 0 {
                     self.pc = Self::rel(self.pc, r);
-                    cyc += 1;
                 }
-                cyc += 2;
             }
             0xD6 | 0xD7 => {
                 let a = self.ind(op & 1) as usize;
@@ -629,39 +592,32 @@ impl Cpu {
                 self.set_reg(n, v);
                 if v != 0 {
                     self.pc = Self::rel(self.pc, r);
-                    cyc += 1;
                 }
-                cyc += 1;
             }
             0xE0 => {
                 let a = self.dptr();
                 self.acc = bus.xread(a);
                 self.dptr_post(true);
-                cyc += 1;
             }
             0xE2 | 0xE3 => {
                 let a = self.xaddr_ri(bus, op & 1);
                 self.acc = bus.xread(a);
-                cyc += 1;
             }
             0xF0 => {
                 let a = self.dptr();
                 let v = self.acc;
                 bus.xwrite(a, v);
                 self.dptr_post(true);
-                cyc += 1;
             }
             0xF2 | 0xF3 => {
                 let a = self.xaddr_ri(bus, op & 1);
                 let v = self.acc;
                 bus.xwrite(a, v);
-                cyc += 1;
             }
             0xE4 => self.acc = 0,
             0xE5 => {
                 let a = self.fetch(bus);
                 self.acc = self.rd_direct(bus, a, false);
-                cyc += 1;
             }
             0xE6 | 0xE7 => self.acc = self.iram[self.ind(op & 1) as usize],
             0xE8..=0xEF => self.acc = self.reg(op - 0xE8),
@@ -670,14 +626,14 @@ impl Cpu {
                 let a = self.fetch(bus);
                 let v = self.acc;
                 self.wr_direct(bus, a, v);
-                cyc += 1;
             }
             0xF6 | 0xF7 => { let a = self.ind(op & 1); self.iram[a as usize] = self.acc }
             0xF8..=0xFF => { let v = self.acc; self.set_reg(op - 0xF8, v) }
             _ => unreachable!("opcode {op:#04X}"),
         }
-        self.cycles += cyc as u64;
-        cyc
+        let clocks = u32::from(CLOCKS[op as usize]);
+        self.clocks += u64::from(clocks);
+        clocks
     }
 
     /// MOVX @Ri address. The high byte is the bus's choice ([`Bus::movx_ri_page`]).

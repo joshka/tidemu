@@ -53,7 +53,7 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]\n       tidemu --sc
   --log-rssi             print each REG_67 read with the µs since the last retune
   --uart1-wait BYTE      hold UART1 RX until the radio has sent BYTE (e.g. 0xA5 beacon)
   --movx-ri-page 0|dph|p2  MOVX @Ri high address byte: 0 (as reads on a TD-H3, default), DPH (the manual) or P2 (classic 8051)
-  --tsys-per-cycle X     Tsys per CPU cycle (default 2; fractional OK)
+  --tsys-per-cycle X     CPU speed: 2 as measured (default), 3 takes half as long again; fractions OK
   --no-wdt-reset         log WDT overflows instead of resetting
   --trace-u4             decode the U4 voice chip wire (P4.2 clock, P3.6 data)
   --diagnostic-out FILE  bounded JSONL capture (headless app runs)

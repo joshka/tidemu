@@ -40,7 +40,7 @@
 //!                                           # no RX path while transmitting, APC ≤ 1 step/ms (from FROM s, default 0)
 //! expect-no-tx [FROM]                       # no TX path enabled, APC 0, RF chip never in TX (TX rule 1)
 //! expect-assumption-max KEY N              # unverified model assumption KEY relied on ≤ N times (assumptions::ASSUMPTIONS)
-//! tsys-per-cycle 1.5                       # CPU cycle cost (default 2)
+//! tsys-per-cycle 1.5                       # CPU speed: 2 as measured (default), 3 takes half as long again
 //! eeprom-nack ADDR T0-T1                    # reads that start at ADDR (hex) are not acknowledged between T0 and T1 s
 //! eeprom-twr MS                             # AT24C64 write-cycle time (default 2.5 ms; 0 = instant)
 //! expect-pwm    3.0 0 1000                  # PWM channel duty register (16-bit, XSFR 0xF140 + 2·CH) at T; 0 = H3 backlight, 1 = APC

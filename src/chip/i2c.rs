@@ -52,9 +52,8 @@ pub struct I2cTiming {
     pub pending: Vec<(&'static str, f64, f64)>,
 }
 
-/// Bus timings closer than this factor to a datasheet minimum are noted too: the CPU timing model is
-/// unmeasured (one cycle per instruction byte at the fastest machine cycle, 2 Tsys; CMS80F261x manual [S17]
-/// §29 CPU_WAITCLOCK note), so a margin under 2× could become a violation on silicon either way.
+/// Bus timings closer than this factor to a datasheet minimum are noted too. The instruction times are from one radio at
+/// room temperature (`clocks.rs`), and slow edges aren't modelled.
 pub const MARGIN: f64 = 2.0;
 
 impl I2cTiming {

@@ -84,7 +84,8 @@ is missing.
 ## What it doesn't do
 
 - Play sound. It works out whether the speaker would be on, and how long beeps last.
-- Match the CPU's timing exactly. Where it could be checked, tidemu runs 3 to 7% fast.
+- Promise the timing of every radio. Instruction times come from one TD-H3, and some are
+  [inferred](docs/accuracy.md#cpu-speed).
 - Model every feature of the radio chips. [Accuracy](docs/accuracy.md) lists what's measured, documented
   and guessed.
 

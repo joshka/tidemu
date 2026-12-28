@@ -7,8 +7,8 @@ eeprom  blank
 adc     8=3700                         # 7.6 V
 seconds 6
 signal  3-4.5:146.520:-70
-expect-tuned  2.5 146.520
-expect-screen 2.5 a097fd52c6a58608
+expect-tuned  2.6 146.520
+expect-screen 2.6 a097fd52c6a58608
 expect-pin    3.0-3.5 RX-LED-UHF 1
 expect-pin    3.0-3.5 AMP 1
 expect-screen 4.0 71b7be1816c7c376

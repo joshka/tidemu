@@ -7,6 +7,6 @@ eeprom  blank
 seconds 8.5
 key     5.8 m4.2 0.2
 key     7.0 up 0.2
-expect-screen 6.8 ee2dc7ec055104e5  # FM 88.9
+expect-screen 6.9 ee2dc7ec055104e5  # FM 88.9
 expect-screen 8.0 29902ec5d073daf1  # FM 89.0
 expect-no-notes

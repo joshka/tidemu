@@ -3,6 +3,7 @@
 //! the off-chip devices in `chip`. Register and bit meanings come from the CMS8S6990C manual [S12]
 //! and the CMS80F261x manual [S17]; the tags are listed in docs/sources.md.
 
+use crate::clocks::clocks;
 use crate::cpu::{Bus, Cpu};
 use crate::boards::{BoardConfig, Fm, Pin, Rf, TD_H3};
 use crate::assumptions::assumption;
@@ -267,7 +268,8 @@ pub struct Board {
     pub tris: [u8; 6],
     pins_in: [u8; 6],
     pub tsys: u64,
-    /// Tsys per CPU cycle; fractional values carry the remainder (`tsys_frac`) so calibration ratios work.
+    /// CPU speed: at 2 an instruction takes the clocks in `clocks.rs`, at 3 half as many again. (The name is from when the
+    /// CPU counted cycles of two clocks.) Fractions of a clock carry over in `tsys_frac`.
     pub tsys_per_cycle: f64,
     tsys_frac: f64,
     // Timer0/1
@@ -894,9 +896,9 @@ impl Board {
 
     // ------------------------------------------------------------ time
 
-    /// Advance peripherals by `cycles` CPU cycles.
-    pub fn tick(&mut self, cycles: u32) {
-        let x = cycles as f64 * self.tsys_per_cycle + self.tsys_frac;
+    /// Advance the peripherals by an instruction of `clocks`, scaled by `tsys_per_cycle`.
+    pub fn tick(&mut self, clocks: u32) {
+        let x = clocks as f64 * (self.tsys_per_cycle / 2.0) + self.tsys_frac;
         let dt = x as u64;
         self.tsys_frac = x - dt as f64;
         self.tsys += dt;
@@ -920,7 +922,7 @@ impl Board {
             return;
         }
         let div = if self.s(CKCON) & ckm != 0 { 4 } else { 12 };
-        self.t_pre[n] += dt;
+        self.t_pre[n] = self.t_pre[n] % div + dt; // `div` may have changed since the last step
         let k = self.t_pre[n] / div;
         self.t_pre[n] %= div;
         if k == 0 {
@@ -1447,6 +1449,9 @@ pub struct Machine {
     pub delay_until: Option<f64>,
 }
 
+/// Clocks of the `SJMP $` that a stalled or delayed CPU is taken to run.
+const SPIN: u32 = clocks(0x80).0;
+
 impl Machine {
     pub fn new(board: Board) -> Self {
         let mut m = Machine { cpu: Cpu::new(), board, resets: Vec::new(), stalled: false, delay_until: None };
@@ -1483,13 +1488,13 @@ impl Machine {
 
     pub fn step(&mut self) -> u32 {
         if self.stalled {
-            // Two cycles per spin, like SJMP $; the board (timers, WDT) advances, the CPU doesn't.
-            self.board.tick(2);
+            // Like SJMP $: the board (timers, WDT) advances, the CPU doesn't.
+            self.board.tick(SPIN);
             if let Some(why) = self.board.reset_request.take() {
                 self.stalled = false;
                 self.do_reset(why);
             }
-            return 2;
+            return SPIN;
         }
         if let Some(end) = self.delay_until {
             if self.board.secs() >= end {
@@ -1498,12 +1503,12 @@ impl Machine {
                 // With EA = 0 the main code runs on to the end of its critical section (a real blocking call never
                 // starts inside one), and the hold takes effect there.
                 self.board.instr_count = self.cpu.instructions;
-                let c0 = self.cpu.cycles;
+                let c0 = self.cpu.clocks;
                 let c = if self.cpu.check_irq(&mut self.board) {
                     self.board.ta_irq(true);
-                    (self.cpu.cycles - c0) as u32
+                    (self.cpu.clocks - c0) as u32
                 } else {
-                    2
+                    SPIN
                 };
                 self.board.tick(c);
                 if let Some(why) = self.board.reset_request.take() {
@@ -1761,7 +1766,7 @@ mod tests {
     fn wdt_flags_per_reference_manual() {
         let mut b = Board::new(&[0u8; 16], Vec::new(), Vec::new());
         b.sfr[(CKCON - 0x80) as usize] = 0x07; // WTS = 0: 2^17 Tsys
-        b.tick(1 << 17); // cycles × 2 Tsys > period
+        b.tick(1 << 17);
         assert_eq!(b.s(WDCON) & 0x0C, 0x08, "WDTIF set, WDTRF clear, no reset");
         assert!(b.reset_request.is_none());
         b.sfr[(WDCON - 0x80) as usize] |= 0x02; // WDTRE
@@ -1794,7 +1799,7 @@ fn timing_note(bus: &str, name: &str, seen: f64, lim: f64, src: &str) -> String 
         format!("{bus} {name} {:.2} µs < {:.2} µs minimum ({src}): faster than the part allows", seen * 1e6, lim * 1e6)
     } else {
         format!(
-            "{bus} {name} {:.2} µs is within {}× of the {:.2} µs minimum ({src}); CPU timing is unmeasured, so this may fail on silicon",
+            "{bus} {name} {:.2} µs is within {}× of the {:.2} µs minimum ({src}); little margin for a radio that runs differently",
             seen * 1e6,
             MARGIN,
             lim * 1e6

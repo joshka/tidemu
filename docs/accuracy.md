@@ -60,16 +60,37 @@ line. The other boards keep the perfect line because nobody measured them.
 
 ## CPU speed
 
-Two clocks per machine cycle at 48 MHz, the fastest setting the datasheet gives. On limehawk's radio
-one BK4819 register read takes 0.24 to 0.25 ms, against 0.23 ms here. A retune takes 0.98 ms, against 0.94.
-So tidemu runs 3 to 7% fast on that code. No manual lists cycles per instruction, so the rest is unknown.
-`--tsys-per-cycle` changes it.
+No manual says how long an instruction takes. A probe image timed them on one TD-H3, in December 2026. The table is in
+`src/clocks.rs`, and each entry says whether it was measured.
 
-Because of that, tidemu warns when a bus signal is within twice its datasheet minimum.
+| | Times |
+| --- | --- |
+| Measured | 79 timings covering most of the instruction set. Each came out as a whole number of clocks. |
+| Measured in pairs | `LCALL` with `RET` (13 clocks), `PUSH` with `POP` (9). How each pair splits is inferred. |
+| Inferred from a similar instruction | `MOVX` with `@Ri`, `ACALL`, `AJMP`, `RETI`, `JMP @A+DPTR`, `JBC`, `CJNE @Ri`, `XCH` and `XCHD` with `@Ri`, `DA A`, `CPL`, `RL`, `RR`, `RRC`, `DEC A`, `DEC dir`, `DEC @Ri`, `SETB C`, and those forms of `ADDC`, `SUBB`, `ORL`, `ANL` and `XRL` that weren't tried |
+| Inferred | 8 clocks to enter an interrupt, as for `LCALL` |
+
+- Where the code stands in memory and how far a jump goes made no difference.
+- A conditional jump takes as long when it doesn't jump. That was checked for `JZ`, `CJNE` and `DJNZ`, and is assumed for the rest.
+- One register or address was tried for each instruction.
+
+The probe's 384 raw timer counts of these loops, 4 clocks each, all come out within one count in tidemu. They are 80 loops
+counted three times, and 9 more at 16 places in memory each. The following
+weren't used to make the table:
+
+| | Radio | tidemu | tidemu before |
+| --- | --- | --- | --- |
+| limehawk's BK4819 register read | 0.24 to 0.25 ms | 0.243 ms | 0.232 ms |
+| The probe's busy waits in 10 ms | 103 | 103 | 116 |
+| A 256-byte copy in C | 311 µs | 311 µs | 290 µs |
+| SDCC's 16 by 16 bit multiplication | 9.0 µs | 9.0 µs | 9.9 µs |
+
+`--tsys-per-cycle` changes the speed: 2 is as measured, and 3 takes half as long again. tidemu warns when a bus signal is within
+twice its datasheet minimum.
 
 ## The rest of the microcontroller
 
-A probe image tried these on one TD-H3, in December 2026:
+The same probe tried these, on the same radio:
 
 | Part | What the radio did | Model |
 | --- | --- | --- |
@@ -83,6 +104,7 @@ A probe image tried these on one TD-H3, in December 2026:
 | Reset values | 20 registers differ from the manual: F0C0 to F0CD are FF, F501, F504, F521 and F524 are 10, F520 and F523 are 20 | as on the radio |
 | WDCON after a reset | 04 after the watchdog's, 80 after a software reset | the same. Writing the 1 in bit 7 back doesn't restart the chip again (inferred). |
 | Watchdog | 1.40 s at the longest setting | the manual's table |
+| SPI | 45.5 ms to fill the screen | 39.3 ms. The rest is unexplained. |
 
 Pins, noise and the chip's serial number differ from the radio's. After a reset the radio's pins read what the board puts on
 them, and tidemu's undriven pins read 1. Its serial number is all 0.
