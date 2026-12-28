@@ -80,6 +80,12 @@ A probe image tried these on one TD-H3, in December 2026:
 | The same, read too early | half-finished results | every result reads as something wrong, but not the same thing |
 | Dividing by zero, or writing the operands in another order | not tried | A division by zero takes the usual time and sets MDOV, but its result means nothing. An order that isn't in the manual starts nothing, except that `ARCON` always starts a shift. |
 | MD2 and MD3 after a 16-bit division | changed | unchanged |
+| Reset values | 20 registers differ from the manual: F0C0 to F0CD are FF, F501, F504, F521 and F524 are 10, F520 and F523 are 20 | as on the radio |
+| WDCON after a reset | 04 after the watchdog's, 80 after a software reset | the same. Writing the 1 in bit 7 back doesn't restart the chip again (inferred). |
+| Watchdog | 1.40 s at the longest setting | the manual's table |
+
+Pins, noise and the chip's serial number differ from the radio's. After a reset the radio's pins read what the board puts on
+them, and tidemu's undriven pins read 1. Its serial number is all 0.
 
 ## FM broadcast on the TD-H3
 
@@ -97,7 +103,7 @@ gives limehawk's result.
 | Tone detection | instant | The datasheet says 75 to 125 ms. Set it with `tone-ms`. |
 | Protected register writes | allowed up to three instructions after the unlock | The manual says the very next one, but the maker's bootloader waits longer. |
 | FM tuning | 50 ms | From the RDA5807SP manual. |
-| Battery | 2.058 mV per count | From the schematic's divider. Nobody has compared it with a meter. |
+| Battery | 2.058 mV per count | From the schematic's divider. A meter on two packs, taken out of one TD-H3, gave 2.063. |
 | Voltage drop while transmitting | off | `--tx-sag-model default` guesses 0.25 Ω and 2 A at full power. |
 
 ## Not modelled

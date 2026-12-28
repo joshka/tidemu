@@ -10,7 +10,7 @@ pub enum Evidence {
     Guess,
     /// A vendor document or the schematic says so; not checked on a radio.
     Documented,
-    /// Observed on a TD-H3 (by limehawk; tidemu has no measurements of its own).
+    /// Observed on a TD-H3, by limehawk or with this project's own probe.
     Measured,
 }
 
@@ -65,9 +65,9 @@ pub const ASSUMPTIONS: &[Assumption] = &[
     Assumption { key: "fm-sda-readback", title: "Reading the FM chip", evidence: Evidence::Conflicting,
         basis: "The model lets firmware read the FM chip through P3.6, as stock and NicFW try to.",
         open: "On limehawk's radio that pin always read 0, so FM signal levels may never arrive." },
-    Assumption { key: "battery-scale", title: "Battery scale", evidence: Evidence::Documented,
-        basis: "2.058 mV per count, from the schematic's divider and the chip's 2.0 V reference.",
-        open: "limehawk's radio read a plausible 7.4 V. Nobody has compared it with a meter." },
+    Assumption { key: "battery-scale", title: "Battery scale", evidence: Evidence::Measured,
+        basis: "2.058 mV per count, from the schematic's divider and the chip's 2.0 V reference. A meter gave 2.064 and 2.062 at 7.27 and 8.13 V, with the packs out of the radio.",
+        open: "One radio. Readings vary by about 8 counts there and not at all here." },
     Assumption { key: "cpu-timing", title: "CPU speed", evidence: Evidence::Measured,
         basis: "2 clocks per machine cycle at 48 MHz, per the datasheet. A register read takes 0.23 ms here and 0.24 to 0.25 ms on limehawk's radio.",
         open: "So the emulator runs 3 to 7% fast on that loop. Other instructions are approximate." },
@@ -80,7 +80,7 @@ pub const ASSUMPTIONS: &[Assumption] = &[
     Assumption { key: "ta-window-wide", title: "Protected register writes", evidence: Evidence::Guess,
         basis: "The model accepts a protected write a few instructions after its unlock.",
         open: "The manual allows no gap. A real chip might ignore the write." },
-    Assumption { key: "wdt-period", title: "Watchdog period", evidence: Evidence::Documented,
-        basis: "Taken from the reference manual's table. The count is the longest gap as a percentage of the limit.",
-        open: "Not timed on a radio." },
+    Assumption { key: "wdt-period", title: "Watchdog period", evidence: Evidence::Measured,
+        basis: "Taken from the reference manual's table. The longest setting took the table's 1.40 s on a TD-H3. The count is the longest gap as a percentage of the limit.",
+        open: "The shorter settings weren't timed." },
 ];

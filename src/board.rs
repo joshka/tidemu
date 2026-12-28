@@ -96,7 +96,22 @@ const KNOWN_SFR: &[u8] = &[
     MDATA, MCTRL, SFRS,
 ];
 
+/// SFRs that don't start at 0: [S17]'s reset values, and what a TD-H3 had after a start, a watchdog reset and a software
+/// reset. WDCON depends on the reset (`Machine::do_reset`), and ports read their pins.
+const RESET_SFR: [(u8, u8); 8] =
+    [(CKCON, 0x07), (0xD4, 0xFF), (0xD5, 0xFF), (ADCON1, 0x40), (SPCR, 0x04), (0xEF, 0xFF), (MADRL, 0x3F), (MCTRL, 0x10)];
+/// XSFRs that don't start at 0, read from a TD-H3 after each of the three. [S17] gives 0 for all but the last two:
+/// the input pin choices of the timers, capture, ADC trigger and PWM brake (F0C0-F0CD), and the comparators' and op amps'
+/// controls.
+const RESET_XSFR: [(u16, u8); 22] = [
+    (0xF0C0, 0xFF), (0xF0C1, 0xFF), (0xF0C2, 0xFF), (0xF0C3, 0xFF), (0xF0C4, 0xFF), (0xF0C5, 0xFF), (0xF0C6, 0xFF),
+    (0xF0C7, 0xFF), (0xF0C8, 0xFF), (0xF0C9, 0xFF), (0xF0CA, 0xFF), (0xF0CB, 0xFF), (0xF0CC, 0xFF), (0xF0CD, 0xFF),
+    (0xF501, 0x10), (0xF504, 0x10), (0xF520, 0x20), (0xF521, 0x10), (0xF523, 0x20), (0xF524, 0x10),
+    (0xF694, 0xFF), (0xF695, 0xFF),
+];
+
 pub const XS_BOOTCON: u16 = 0xF691;
+pub const SOFTWARE_RESET: &str = "software reset (WDCON.SWRST)";
 /// Instructions after `TA = 0x55` during which a protected write is accepted.
 pub const TA_WINDOW: u64 = 3;
 
@@ -563,14 +578,22 @@ impl Board {
 
     pub fn reset_regs(&mut self) {
         self.sfr = [0; 128];
+        for (a, v) in RESET_SFR {
+            *self.s_mut(a) = v;
+        }
         self.sfr_page1 = [0; 48];
         self.mdu = Mdu::default();
         self.latch = [0xFF; 6];
         self.tris = [0; 6];
-        self.sfr[(CKCON - 0x80) as usize] = 0x07;
-        self.xsfr.iter_mut().for_each(|v| *v = 0);
+        self.xsfr.fill(0);
+        for (a, v) in RESET_XSFR {
+            self.xsfr[(a - 0xF000) as usize] = v;
+        }
         self.wdt_count = 0;
         self.adc_done_at = None;
+        // Nothing that was under way carries over: a byte on the SPI bus, or part of a timer count.
+        self.spi_done_at = 0;
+        self.t_pre = [0; 2];
         self.ta_state = 0;
         self.lcd.reset();
         self.lcd.glass_mode = self.cfg.glass_mode;
@@ -1258,8 +1281,11 @@ impl Bus for Board {
                 if !self.protected_write("WDCON") {
                     return;
                 }
-                if v & 0x80 != 0 {
-                    self.reset_request = Some("software reset (WDCON.SWRST)");
+                // SWRST still reads 1 after a software reset. Writing that 1 back, as a watchdog clear with `ORL WDCON,#1` does,
+                // can't restart the chip again, or the bootloader's reset would make stock restart for ever [inferred].
+                let was = self.s(WDCON) & 0x80;
+                if v & 0x80 != 0 && was == 0 {
+                    self.reset_request = Some(SOFTWARE_RESET);
                 }
                 if v & 0x01 != 0 {
                     self.wdt_count = 0;
@@ -1268,7 +1294,7 @@ impl Bus for Board {
                 // Flag bits 6..2 are cleared by writing 0 [inferred from UM §4]; but a write
                 // with the bit set leaves it alone.
                 let keep = self.s(WDCON) & 0x7C & v;
-                *self.s_mut(WDCON) = keep | (v & 0x02);
+                *self.s_mut(WDCON) = keep | (v & 0x02) | (v & was);
                 return;
             }
             CLKDIV => {
@@ -1443,7 +1469,9 @@ impl Machine {
         self.resets.push((self.board.secs(), why));
         crate::diag!("[reset] t={:.3}s {} (pc was {:#06X})", self.board.secs(), why, self.cpu.pc);
         let boot = self.board.boot_next.take().unwrap_or(self.board.boot_mode);
-        let flags = self.board.sfr[(0x97 - 0x80) as usize] & 0x7C;
+        // PORF and WDTRF stay until firmware clears them. SWRST reads 1 after a software reset, and WDTIF is gone after one
+        // by the watchdog: a TD-H3 had WDCON = 80 and 04.
+        let flags = self.board.sfr[(0x97 - 0x80) as usize] & 0x44 | if why == SOFTWARE_RESET { 0x80 } else { 0 };
         self.cpu.reset();
         self.board.reset_regs();
         self.board.sfr[(0x97 - 0x80) as usize] = flags;
@@ -1607,6 +1635,29 @@ mod tests {
         assert_eq!(b.xread(EMU_MARKER_ADDR), b'H');
         assert!(b.xram_oob.is_empty());
     }
+    #[test]
+    fn a_reset_ends_a_byte_and_a_timer_count_under_way() {
+        let mut m = Machine::new(Board::new(&[0x80, 0xFE], Vec::new(), Vec::new()));
+        m.board.sfr_write(SPCR, 0x54);
+        m.board.sfr_write(TCON, 0x10); // timer 0 runs from Fsys/12
+        m.board.sfr_write(SPDR, 0xAA);
+        m.board.tick(5);
+        let part = m.board.t_pre[0];
+        assert!(part > 0, "part of a count");
+        assert_eq!(m.board.sfr_read(SPSR, false) & 0x80, 0, "sending");
+        m.do_reset("test");
+        assert_eq!(m.board.sfr_read(SPSR, false) & 0x80, 0x80);
+        m.board.sfr_write(TCON, 0x10);
+        // The first count comes 12 clocks after the reset, not sooner.
+        let end = m.board.tsys + 12;
+        while m.board.tsys + 2 < end {
+            m.board.tick(1);
+            assert_eq!(m.board.sfr_read(TL0, false), 0, "at {} clocks to go", end - m.board.tsys);
+        }
+        m.board.tick(2);
+        assert_eq!(m.board.sfr_read(TL0, false), 1);
+    }
+
     /// The case that was tried on a radio is the read through R0 with page 0.
     #[test]
     fn movx_ri_page_of_a_read() {
