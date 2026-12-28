@@ -52,7 +52,7 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]\n       tidemu --sc
   --skirt                REG_67 off-channel skirt keyed on REG_43 (default: the ±width box)
   --log-rssi             print each REG_67 read with the µs since the last retune
   --uart1-wait BYTE      hold UART1 RX until the radio has sent BYTE (e.g. 0xA5 beacon)
-  --movx-ri-page dph|p2  MOVX @Ri high address byte from DPH (CMS, default) or P2 (classic 8051)
+  --movx-ri-page 0|dph|p2  MOVX @Ri high address byte: 0 (as reads on a TD-H3, default), DPH (the manual) or P2 (classic 8051)
   --tsys-per-cycle X     Tsys per CPU cycle (default 2; fractional OK)
   --no-wdt-reset         log WDT overflows instead of resetting
   --trace-u4             decode the U4 voice chip wire (P4.2 clock, P3.6 data)
@@ -137,7 +137,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             if let Some(why) = sc.skip {
                 return Ok(Ran::Skipped(why));
             }
-            sc.movx_ri_p2 = opt.get("movx-ri-page").map(|v| v == "p2").unwrap_or(false);
+            if let Some(v) = opt.get("movx-ri-page") {
+                sc.movx_ri = crate::board::RiPage::parse(v).ok_or("--movx-ri-page: 0, dph or p2")?;
+            }
             sc.trace_bk = opt.contains_key("trace-bk");
             if let Some(v) = opt.get("settle-us") {
                 sc.settle_us = Some(parse_num(v)? as f64);
@@ -303,7 +305,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     board.i2c2.log = opt.contains_key("trace-i2c");
     board.lcd.log_cmds = opt.contains_key("trace-lcd");
     board.trace_io = opt.contains_key("trace-io");
-    board.movx_ri_p2 = opt.get("movx-ri-page").map(|v| v == "p2").unwrap_or(false);
+    if let Some(v) = opt.get("movx-ri-page") {
+        board.movx_ri = crate::board::RiPage::parse(v).ok_or("--movx-ri-page: 0, dph or p2")?;
+    }
     board.trace_u4 = opt.contains_key("trace-u4");
 
     // Key script.
@@ -579,7 +583,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     println!("PWM0 duty (H3 backlight) {} / period {}", b.xs(0xF140) as u16 | (b.xs(0xF141) as u16) << 8, b.xs(0xF130) as u16 | (b.xs(0xF131) as u16) << 8);
     println!("unknown SFRs (reads, writes): {:02X?}", b.unknown_sfr);
     println!("unknown XSFRs (reads, writes, last): {:04X?}", b.unknown_xsfr);
-    println!("MOVX @Ri: {} accesses, {} with DPH != P2 (page from {})", b.movx_ri_count, b.movx_ri_differ, if b.movx_ri_p2 { "P2" } else { "DPH" });
+    println!("MOVX @Ri: {} accesses, {} with DPH or P2 not 0 (page: {})", b.movx_ri_count, b.movx_ri_differ, b.movx_ri.label());
     println!("XDATA outside XRAM/XSFR: {:04X?}", b.xram_oob);
     if let Some(o) = &oracle {
         let mut kinds = BTreeMap::new();

@@ -108,6 +108,37 @@ pub enum BootMap {
     Linear,
 }
 
+/// The high address byte of `MOVX @Ri`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RiPage {
+    /// Always 0. Measured on a TD-H3 for MOVX A,@R0, with six settings of P2, DPH0, DPH1 and DPS. Inferred for @R1 and
+    /// for writes.
+    #[default]
+    Zero,
+    /// The selected DPH, as the manuals say. To check that an image doesn't depend on it.
+    Dph,
+    /// P2, as on the original 8051.
+    P2,
+}
+
+impl RiPage {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "0" => Self::Zero,
+            "dph" => Self::Dph,
+            "p2" => Self::P2,
+            _ => return None,
+        })
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Zero => "0",
+            Self::Dph => "DPH",
+            Self::P2 => "P2",
+        }
+    }
+}
+
 pub struct Uart {
     pub tx: Vec<u8>,
     pub rx: VecDeque<u8>,
@@ -284,9 +315,9 @@ pub struct Board {
     /// Caller addresses from the CPU stack (innermost first), refreshed each step while EEPROM
     /// tracing is on.
     pub call_stack: [u16; 8],
-    /// Model switch: MOVX @Ri high byte from P2 (classic 8051) instead of DPH (CMS, default).
-    pub movx_ri_p2: bool,
-    /// MOVX @Ri accesses, and how many had DPH ≠ P2 (where the two models disagree).
+    /// Where MOVX @Ri gets its high address byte.
+    pub movx_ri: RiPage,
+    /// MOVX @Ri accesses, and how many of them another [`RiPage`] would have sent elsewhere.
     pub movx_ri_count: u64,
     pub movx_ri_differ: u64,
     pins_last: u16,
@@ -382,7 +413,7 @@ impl Board {
             wdt_max_gap: 0,
             trace_io: false,
             call_stack: [0; 8],
-            movx_ri_p2: false,
+            movx_ri: RiPage::Zero,
             movx_ri_count: 0,
             movx_ri_differ: 0,
             pins_last: 0,
@@ -1355,10 +1386,14 @@ impl Bus for Board {
     fn movx_ri_page(&mut self, dph: u8) -> u8 {
         let p2 = self.latch[2];
         self.movx_ri_count += 1;
-        if dph != p2 {
+        if dph != 0 || p2 != 0 {
             self.movx_ri_differ += 1;
         }
-        if self.movx_ri_p2 { p2 } else { dph }
+        match self.movx_ri {
+            RiPage::Zero => 0,
+            RiPage::Dph => dph,
+            RiPage::P2 => p2,
+        }
     }
 
     fn irq_taken(&mut self, vector: u16) {
@@ -1579,19 +1614,41 @@ mod tests {
         assert_eq!(b.xread(EMU_MARKER_ADDR), b'H');
         assert!(b.xram_oob.is_empty());
     }
+    /// The case that was tried on a radio is the read through R0 with page 0.
     #[test]
-    fn movx_ri_page_dph_vs_p2() {
+    fn movx_ri_page_of_a_read() {
+        for op in [0xE2, 0xE3] {
+            // MOV P2,#01; MOV DPTR,#0x0200; MOV R0,#0x34; MOV R1,#0x34; MOVX A,@R0 or @R1; SJMP $
+            let prog = [0x75, 0xA0, 0x01, 0x90, 0x02, 0x00, 0x78, 0x34, 0x79, 0x34, op, 0x80, 0xFE];
+            for (page, want) in [(RiPage::Zero, 0xA0), (RiPage::P2, 0xA1), (RiPage::Dph, 0xA2)] {
+                let mut b = Board::new(&prog, Vec::new(), Vec::new());
+                b.movx_ri = page;
+                (b.xram[0x0034], b.xram[0x0134], b.xram[0x0234]) = (0xA0, 0xA1, 0xA2);
+                let mut m = Machine::new(b);
+                for _ in 0..5 {
+                    m.step();
+                }
+                assert_eq!(m.cpu.acc, want, "{page:?} {op:#04X}");
+                assert_eq!((m.board.movx_ri_count, m.board.movx_ri_differ), (1, 1));
+            }
+        }
+    }
+
+    /// Which page a write goes to is inferred from the reads.
+    #[test]
+    fn movx_ri_page_of_a_write() {
         // MOV P2,#01; MOV DPTR,#0x0200; MOV R0,#0x34; MOV A,#0xAB; MOVX @R0,A; SJMP $
         let prog = [0x75, 0xA0, 0x01, 0x90, 0x02, 0x00, 0x78, 0x34, 0x74, 0xAB, 0xF2, 0x80, 0xFE];
-        for (p2_model, want, other) in [(false, 0x0234usize, 0x0134usize), (true, 0x0134, 0x0234)] {
+        for (page, want) in [(RiPage::Zero, 0x0034), (RiPage::Dph, 0x0234), (RiPage::P2, 0x0134)] {
             let mut b = Board::new(&prog, Vec::new(), Vec::new());
-            b.movx_ri_p2 = p2_model;
+            b.movx_ri = page;
             let mut m = Machine::new(b);
             for _ in 0..6 {
                 m.step();
             }
-            assert_eq!(m.board.xram[want], 0xAB, "p2_model={p2_model}");
-            assert_eq!(m.board.xram[other], 0x00);
+            for a in [0x0034, 0x0134, 0x0234] {
+                assert_eq!(m.board.xram[a], if a == want { 0xAB } else { 0 }, "{page:?} {a:#06X}");
+            }
             assert_eq!((m.board.movx_ri_count, m.board.movx_ri_differ), (1, 1));
         }
     }

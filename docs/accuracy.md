@@ -67,6 +67,16 @@ So tidemu runs 3 to 7% fast on that code. No manual lists cycles per instruction
 
 Because of that, tidemu warns when a bus signal is within twice its datasheet minimum.
 
+## The rest of the microcontroller
+
+A probe image tried these on one TD-H3, in December 2026:
+
+| Part | What the radio did | Model |
+| --- | --- | --- |
+| `MOVX A,@R0`, reading | used page 0 with all six settings of P2, DPH0, DPH1 and DPS that were tried. The manual says DPH. | page 0; `--movx-ri-page` has the other two |
+| `MOVX @Ri,A`, writing | not tried, and neither was `@R1`. The manual's example, which uses DPH, is a write. | page 0 as well, inferred from the reads. A write to another page would change other data than on the radio. |
+| Second data pointer | selecting, stepping and toggling work as in the manual | the same. Toggling after `JMP @A+DPTR` wasn't tried. |
+
 ## FM broadcast on the TD-H3
 
 On limehawk's radio, P3.6 always read 0 as an input, so nothing could be read from the FM chip. Stock and

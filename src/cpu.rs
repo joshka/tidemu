@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! MCS-51 core with the Cmsemicon additions (CMS80F261x; same as the CMS8S family): dual DPTR selected by DPS (0x86) with
-//! auto-increment/toggle, and MOVX @Ri taking its high address byte from the selected DPH
-//! (CMS8S6990C UM §1.6–1.7, §2.4), not from P2.
+//! auto-increment/toggle (CMS8S6990C UM §1.6-1.7). Both were tried on a TD-H3 and work as here: MOVX @DPTR, INC DPTR and
+//! MOV DPTR,# toggle, and MOVX and MOVC step. JMP @A+DPTR's toggling is from the manual only.
 //!
 //! Timing is approximate: one CPU cycle per instruction byte, plus one for a taken branch and
 //! extra cycles for MUL/DIV/MOVX/MOVC. The board multiplies by `tsys_per_cycle`.
@@ -36,10 +36,11 @@ pub trait Bus {
     fn pending_irq(&mut self) -> Option<(u16, u8)>;
     /// Called when the core vectors to `vector` (clears auto-clearing flags such as TF0).
     fn irq_taken(&mut self, vector: u16);
-    /// High address byte for MOVX @Ri, given the selected DPH. CMS parts take DPH (UM §2.4);
-    /// a board may override this to test other models (e.g. classic 8051 P2 paging).
-    fn movx_ri_page(&mut self, dph: u8) -> u8 {
-        dph
+    /// High address byte for MOVX @Ri, given the selected DPH. On a TD-H3, MOVX A,@R0 read page 0 for every P2, DPH0, DPH1
+    /// and DPS tried, although the manual says DPH ([S17] §2.4). That @R1 and the writes do the same is inferred: nobody
+    /// tried them, and the manual's example is a write. A board may override it to test other models.
+    fn movx_ri_page(&mut self, _dph: u8) -> u8 {
+        0
     }
 }
 
@@ -679,7 +680,7 @@ impl Cpu {
         cyc
     }
 
-    /// MOVX @Ri address: high byte from the selected DPH (CMS8S UM §2.4).
+    /// MOVX @Ri address. The high byte is the bus's choice ([`Bus::movx_ri_page`]).
     fn xaddr_ri<B_: Bus>(&self, bus: &mut B_, i: u8) -> u16 {
         let hi = bus.movx_ri_page((self.dptr() >> 8) as u8);
         (hi as u16) << 8 | self.ind(i) as u16
@@ -758,7 +759,7 @@ mod tests {
         let code = [0x90, 0x12, 0x34, 0x75, 0x86, 0x01, 0x90, 0x0F, 0x00, 0x78, 0x05, 0x74, 0xAB, 0xF2];
         let (c, bus) = run(&code, 6);
         assert_eq!(c.dptr, [0x1234, 0x0F00]);
-        assert_eq!(bus.2[0x0F05], 0xAB, "MOVX @Ri high byte comes from the selected DPH");
+        assert_eq!(bus.2[0x0005], 0xAB, "MOVX @Ri always uses page 0");
     }
 
     #[test]

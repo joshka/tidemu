@@ -166,8 +166,8 @@ pub struct Scenario {
     ee_set: Vec<(u16, Vec<u8>)>,
     cdcss_needs_ctc1: bool,
     expects: Vec<Expect>,
-    /// MOVX @Ri page from P2 instead of DPH (`--movx-ri-page p2` on the command line).
-    pub movx_ri_p2: bool,
+    /// MOVX @Ri page (`--movx-ri-page` on the command line).
+    pub movx_ri: crate::board::RiPage,
     /// EEPROM write-cycle time in seconds (`eeprom-twr MS`; `--eeprom-twr-ms` on the command line wins).
     pub eeprom_twr: Option<f64>,
     /// `eeprom-nack`: address, from, to.
@@ -332,7 +332,7 @@ impl Scenario {
             let pb = PathBuf::from(s);
             Ok(if pb.is_absolute() { pb } else { dir.join(pb) })
         };
-        let mut sc = Scenario { path: path.into(), board: &crate::boards::TD_H3, app: None, font: None, no_font_ok: false, uart0_overrun: false, uart1_overrun: false, uart0: Vec::new(), ble_link: Vec::new(), eeprom: None, boot: None, adc: Vec::new(), seconds: 5.0, keys: Vec::new(), signals: Vec::new(), fm_stations: Vec::new(), dtmf: Vec::new(), fsk: Vec::new(), tones: Vec::new(), battery: Default::default(), voice: Vec::new(), ste: Vec::new(), uart1: Vec::new(), ee_set: Vec::new(), cdcss_needs_ctc1: false, expects: Vec::new(), movx_ri_p2: false, eeprom_twr: None, eeprom_nack: Vec::new(), tsys_per_cycle: None, noise_floor: None, jitter: 0.0, settle_us: None, settle_stale: false, fm_sda_low: false, sdio_rise_us: None, log_rssi: false, rssi_climb: false, tone_ms: 0.0, trace_bk: false, skirt: false, fc_any_path: false, power_cycles: Vec::new(), stalls: Vec::new(), delays: Vec::new(), jack_ptt: Vec::new(), adc_dead: Vec::new(), skip: None };
+        let mut sc = Scenario { path: path.into(), board: &crate::boards::TD_H3, app: None, font: None, no_font_ok: false, uart0_overrun: false, uart1_overrun: false, uart0: Vec::new(), ble_link: Vec::new(), eeprom: None, boot: None, adc: Vec::new(), seconds: 5.0, keys: Vec::new(), signals: Vec::new(), fm_stations: Vec::new(), dtmf: Vec::new(), fsk: Vec::new(), tones: Vec::new(), battery: Default::default(), voice: Vec::new(), ste: Vec::new(), uart1: Vec::new(), ee_set: Vec::new(), cdcss_needs_ctc1: false, expects: Vec::new(), movx_ri: Default::default(), eeprom_twr: None, eeprom_nack: Vec::new(), tsys_per_cycle: None, noise_floor: None, jitter: 0.0, settle_us: None, settle_stale: false, fm_sda_low: false, sdio_rise_us: None, log_rssi: false, rssi_climb: false, tone_ms: 0.0, trace_bk: false, skirt: false, fc_any_path: false, power_cycles: Vec::new(), stalls: Vec::new(), delays: Vec::new(), jack_ptt: Vec::new(), adc_dead: Vec::new(), skip: None };
         for (var, env, root) in [("${IMAGES}", "TIDEMU_IMAGES", &images), ("${DOWNLOADS}", "TIDEMU_DOWNLOADS", &downloads)] {
             if text.contains(var) && !Path::new(root.as_str()).is_dir() {
                 sc.skip = Some(if root.is_empty() { format!("{env} isn't set: needs images you supply") } else { format!("{env} ({root}) isn't a directory: needs images you supply") });
@@ -640,7 +640,7 @@ impl Scenario {
         }
         let build = |ee: Vec<u8>| -> Result<Board, String> {
             let mut b = Board::with_config(&app, font.clone(), ee, self.board);
-            b.movx_ri_p2 = self.movx_ri_p2;
+            b.movx_ri = self.movx_ri;
             if let Some(x) = self.tsys_per_cycle {
                 b.tsys_per_cycle = x;
             }
