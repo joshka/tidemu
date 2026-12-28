@@ -60,6 +60,7 @@
 //! jitter    3                               # ±dB RSSI jitter, hashed from frequency and sweep count
 //! settle-us 1000                            # simple step in place of the measured climb: REG_67 reads the floor this long after a REG_38/39 write
 //! fm-sda-low                               # P3.6 reads 0 as an input (limehawk, on a radio)
+//! sdio-rise-us 1.9                         # how long the BK4819's data line takes to rise (TD-H3 default 0.55; 0 = at once)
 //! rssi-climb                                # the measured climb, now the default; overrides settle-us
 //! tone-ms   125                             # CTCSS/CDCSS detector response time (datasheet: 75, at most 125)
 //! settle-stale                              # while settling, REG_67 reads the previous frequency's level instead
@@ -177,6 +178,7 @@ pub struct Scenario {
     pub settle_us: Option<f64>,
     pub settle_stale: bool,
     pub fm_sda_low: bool,
+    pub sdio_rise_us: Option<f64>,
     log_rssi: bool,
     rssi_climb: bool,
     tone_ms: f64,
@@ -330,7 +332,7 @@ impl Scenario {
             let pb = PathBuf::from(s);
             Ok(if pb.is_absolute() { pb } else { dir.join(pb) })
         };
-        let mut sc = Scenario { path: path.into(), board: &crate::boards::TD_H3, app: None, font: None, no_font_ok: false, uart0_overrun: false, uart1_overrun: false, uart0: Vec::new(), ble_link: Vec::new(), eeprom: None, boot: None, adc: Vec::new(), seconds: 5.0, keys: Vec::new(), signals: Vec::new(), fm_stations: Vec::new(), dtmf: Vec::new(), fsk: Vec::new(), tones: Vec::new(), battery: Default::default(), voice: Vec::new(), ste: Vec::new(), uart1: Vec::new(), ee_set: Vec::new(), cdcss_needs_ctc1: false, expects: Vec::new(), movx_ri_p2: false, eeprom_twr: None, eeprom_nack: Vec::new(), tsys_per_cycle: None, noise_floor: None, jitter: 0.0, settle_us: None, settle_stale: false, fm_sda_low: false, log_rssi: false, rssi_climb: false, tone_ms: 0.0, trace_bk: false, skirt: false, fc_any_path: false, power_cycles: Vec::new(), stalls: Vec::new(), delays: Vec::new(), jack_ptt: Vec::new(), adc_dead: Vec::new(), skip: None };
+        let mut sc = Scenario { path: path.into(), board: &crate::boards::TD_H3, app: None, font: None, no_font_ok: false, uart0_overrun: false, uart1_overrun: false, uart0: Vec::new(), ble_link: Vec::new(), eeprom: None, boot: None, adc: Vec::new(), seconds: 5.0, keys: Vec::new(), signals: Vec::new(), fm_stations: Vec::new(), dtmf: Vec::new(), fsk: Vec::new(), tones: Vec::new(), battery: Default::default(), voice: Vec::new(), ste: Vec::new(), uart1: Vec::new(), ee_set: Vec::new(), cdcss_needs_ctc1: false, expects: Vec::new(), movx_ri_p2: false, eeprom_twr: None, eeprom_nack: Vec::new(), tsys_per_cycle: None, noise_floor: None, jitter: 0.0, settle_us: None, settle_stale: false, fm_sda_low: false, sdio_rise_us: None, log_rssi: false, rssi_climb: false, tone_ms: 0.0, trace_bk: false, skirt: false, fc_any_path: false, power_cycles: Vec::new(), stalls: Vec::new(), delays: Vec::new(), jack_ptt: Vec::new(), adc_dead: Vec::new(), skip: None };
         for (var, env, root) in [("${IMAGES}", "TIDEMU_IMAGES", &images), ("${DOWNLOADS}", "TIDEMU_DOWNLOADS", &downloads)] {
             if text.contains(var) && !Path::new(root.as_str()).is_dir() {
                 sc.skip = Some(if root.is_empty() { format!("{env} isn't set: needs images you supply") } else { format!("{env} ({root}) isn't a directory: needs images you supply") });
@@ -375,6 +377,7 @@ impl Scenario {
                 "settle-us" => { need(2)?; sc.settle_us = Some(num(w[1]).map_err(err)?) }
                 "settle-stale" => sc.settle_stale = true,
                 "fm-sda-low" => sc.fm_sda_low = true,
+                "sdio-rise-us" => { need(2)?; sc.sdio_rise_us = Some(num(w[1]).map_err(err)?) }
                 "log-rssi" => sc.log_rssi = true,
                 "rssi-climb" => sc.rssi_climb = true,
                 "tone-ms" => { need(2)?; sc.tone_ms = num(w[1]).map_err(err)? }
@@ -646,6 +649,9 @@ impl Scenario {
             }
             b.bk.settle_stale = self.settle_stale;
             b.fm_sda_low = self.fm_sda_low;
+            if let Some(x) = self.sdio_rise_us {
+                b.rf_sdio_rise_s = x / 1e6;
+            }
             if let Some(x) = self.settle_us.filter(|_| !self.rssi_climb) {
                 b.bk.settle = crate::chip::bk4819::Settle::Step(x / 1e6);
             }

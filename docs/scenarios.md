@@ -89,6 +89,7 @@ noise-floor -120                         # no-signal level, dBm (default -125)
 jitter    3                               # ±dB RSSI jitter, hashed from frequency and sweep count
 settle-us 1000                            # simple step in place of the measured climb: REG_67 reads the floor this long after a REG_38/39 write
 fm-sda-low                               # P3.6 reads 0 as an input (limehawk, on a radio)
+sdio-rise-us 1.9                         # how long the BK4819's data line takes to rise (TD-H3 default 0.55; 0 = at once)
 rssi-climb                                # the measured climb, now the default; overrides settle-us
 tone-ms   125                             # CTCSS/CDCSS detector response time (datasheet: 75, at most 125)
 settle-stale                              # while settling, REG_67 reads the previous frequency's level instead

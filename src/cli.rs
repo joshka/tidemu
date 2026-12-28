@@ -47,6 +47,7 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]\n       tidemu --sc
   --noise-floor DBM      RSSI with no signal (default -125)
   --settle-us N          simple step instead of the measured ~20 ms climb: REG_67 reads the floor for N µs after a REG_38/39 write
   --fm-sda-low           P3.6 reads 0 as an input, as limehawk saw on a radio (no RDA5807 reads)
+  --sdio-rise-us N       how long the BK4819's data line takes to read 1 (TD-H3 default 0.55, from a radio; 0 = at once)
   --jitter DB            ±DB RSSI jitter hashed from frequency and sweep count (default 0)
   --skirt                REG_67 off-channel skirt keyed on REG_43 (default: the ±width box)
   --log-rssi             print each REG_67 read with the µs since the last retune
@@ -260,6 +261,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         board.bk.noise_floor_dbm = v.parse().map_err(|_| "noise-floor: dBm")?;
     }
     board.fm_sda_low = opt.contains_key("fm-sda-low");
+    if let Some(v) = opt.get("sdio-rise-us") {
+        board.rf_sdio_rise_s = v.parse().ok().filter(|x: &f64| *x >= 0.0).ok_or("--sdio-rise-us: microseconds, 0 or more")? / 1e6;
+    }
     if let Some(v) = opt.get("settle-us") {
         board.bk.settle = crate::chip::bk4819::Settle::Step(v.parse::<f64>().map_err(|_| "settle-us: µs")? / 1e6);
     }

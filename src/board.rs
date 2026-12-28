@@ -17,6 +17,11 @@ pub const XRAM_SIZE: usize = 4096;
 pub const EMU_MARKER_ADDR: u16 = 0xEF00;
 pub const EMU_MARKER: [u8; 4] = *b"H3EM";
 
+/// The TD-H3's BK4819 data line: time from SCK↓ until a 0→1 bit reads as 1 at the MCU, both counted from the start of
+/// their instruction. On a radio 0.31 µs was too short and 0.54 µs was enough, counted from the end of the first
+/// instruction instead, which makes them 0.42 and 0.65 µs here (docs/accuracy.md, "The radio chip's data line").
+pub const RF_SDIO_RISE: f64 = 0.55e-6;
+
 // SFR addresses (CMS8S6990C UM §2.5 table).
 const P0: u8 = 0x80;
 const PCON: u8 = 0x87;
@@ -269,6 +274,10 @@ pub struct Board {
     /// P3.6 (FM chip SDA) reads 0 as an input, as limehawk saw on a radio. Off by default: stock and NicFW
     /// both depend on reading it, and nobody has checked whether they manage to.
     pub fm_sda_low: bool,
+    /// How long the BK4819's data line takes to read 1 once the chip lets it rise (s). A fall is instant.
+    pub rf_sdio_rise_s: f64,
+    /// When that line started to rise; None while it is low.
+    rf_sdio_up: Option<f64>,
     /// Longest interval between watchdog clears while WDTRE was set, in Tsys.
     pub wdt_max_gap: u64,
     pub trace_io: bool,
@@ -368,6 +377,8 @@ impl Board {
             noted: BTreeSet::new(),
             assumptions: BTreeMap::new(),
             fm_sda_low: false,
+            rf_sdio_rise_s: if cfg.name == "td-h3" { RF_SDIO_RISE } else { 0.0 },
+            rf_sdio_up: Some(f64::NEG_INFINITY),
             wdt_max_gap: 0,
             trace_io: false,
             call_stack: [0; 8],
@@ -490,6 +501,10 @@ impl Board {
             let ng = self.bk.reads[0x63] + self.bk.reads[0x65];
             if ng > 0 {
                 v.push(("bk4819-noise-glitch", f64::NAN, ng));
+            }
+            let reads = self.bk.reads.iter().sum();
+            if reads > 0 && self.rf_sdio_rise_s > 0.0 {
+                v.push(("bk4819-data-rise", f64::NAN, reads));
             }
             let sq = self.bk.squelch_writes;
             if sq > 0 {
@@ -653,9 +668,15 @@ impl Board {
         if let Some((_, s2)) = b2.filter(|_| !shared) {
             self.set_in(s2.0, s2.1, self.lv(s2) && self.i2c2.sda_out());
         }
+        let out = sdio_m.unwrap_or(if c.rf == Rf::At1846s { self.at.sdio_out } else { self.bk.sdio_out });
+        self.rf_sdio_up = match (out, sdio_m) {
+            (false, _) => None,
+            (true, Some(_)) => Some(f64::NEG_INFINITY), // the MCU drives it hard
+            (true, None) => self.rf_sdio_up.or(Some(self.secs())),
+        };
         if sdio_m.is_none() {
-            let out = if c.rf == Rf::At1846s { self.at.sdio_out } else { self.bk.sdio_out };
-            self.set_in(c.rf_sdio.0, c.rf_sdio.1, out);
+            let high = self.rf_sdio_up.is_some_and(|t| self.secs() - t >= self.rf_sdio_rise_s);
+            self.set_in(c.rf_sdio.0, c.rf_sdio.1, high);
         }
         // RF chip squelch output (AT1846S GPIO6) on an MCU input.
         if let (Some(q), Rf::At1846s) = (c.rf_sq, c.rf) {
@@ -1495,6 +1516,57 @@ mod tests {
             }
             assert_eq!((b.uart0.lost, b.uart0.rx.len()), (lost, left));
             assert_eq!(b.uart0.sbuf_in, 1);
+        }
+    }
+
+    /// One BK4819 read: each bit is sampled `bit` clocks after SCK falls, the first of the second byte `byte` clocks.
+    fn bk_read(b: &mut Board, reg: u8, bit: u64, byte: u64) -> u16 {
+        let (sdio, scn, sck_bit) = (4u8, 8u8, 16u8);
+        b.tris[5] = sdio | scn | sck_bit;
+        b.latch[5] = 0;
+        b.update_pins();
+        for i in (0..8).rev() {
+            let d = if (reg | 0x80) >> i & 1 != 0 { sdio } else { 0 };
+            for sck in [0, sck_bit] {
+                b.latch[5] = d | sck;
+                b.tsys += 10;
+                b.update_pins();
+            }
+        }
+        b.latch[5] = 0;
+        b.update_pins();
+        b.tris[5] = scn | sck_bit;
+        b.update_pins(); // the chip has the line
+        b.tsys += 100;
+        let mut v = 0u16;
+        for i in 0..16 {
+            b.latch[5] = sck_bit;
+            b.update_pins();
+            v = v << 1 | (b.sfr_read(P5, false) & sdio != 0) as u16;
+            b.latch[5] = 0;
+            b.tsys += 4;
+            b.update_pins(); // SCK falls
+            b.tsys += if i == 7 { byte } else { bit };
+        }
+        b.latch[5] = scn;
+        b.tris[5] = sdio | scn | sck_bit;
+        b.update_pins();
+        v
+    }
+
+    /// What a TD-H3 read back with 20 clocks a bit and 41 before the second byte, and what was right. With 31 clocks a bit
+    /// it made no mistake in 999 readings of three values, 5A55 among them.
+    #[test]
+    fn slow_data_line_gives_the_radios_wrong_readings() {
+        const RADIO: [(u16, u16); 7] = [(0xCD88, 0xC480), (0x00DB, 0x00C9), (0x7F60, 0x3F20), (0x00F7, 0x00F3), (0x0818, 0x0008), (0x00F8, 0x00F8), (0x5A55, 0x0800)];
+        let mut b = Board::new(&[0u8; 64], Vec::new(), vec![0xFF; 8192]);
+        for (sent, read) in RADIO {
+            b.bk.regs[0x38] = sent;
+            b.rf_sdio_rise_s = RF_SDIO_RISE;
+            assert_eq!(bk_read(&mut b, 0x38, 20, 41), read, "{sent:04X}");
+            assert_eq!(bk_read(&mut b, 0x38, 31, 52), sent, "slow enough");
+            b.rf_sdio_rise_s = 0.0;
+            assert_eq!(bk_read(&mut b, 0x38, 20, 41), sent, "perfect line");
         }
     }
 

@@ -35,6 +35,29 @@ receive is back on, you are about 1.2 ms further along the curve.
 - `--settle-us N` replaces the curve with a simple step. A steady reading can hide redraw bugs, so keep the curve
   or add `--jitter`.
 
+## The radio chip's data line
+
+The BK4819's datasheet promises each bit 25 ns after the clock falls. On a TD-H3 a bit that goes from 0 to 1
+takes far longer to reach the MCU; one that goes from 1 to 0 doesn't. Read too early, every 1 that follows
+a 0 comes back as 0, except the first bit of the second byte, which has longer to rise: 0x5A55 reads as 0x0800.
+
+A test on one radio, at one temperature, read three values back in turn, 999 readings with each of seven waits. A
+second run gave the same:
+
+| Wait after the clock falls | Wrong readings |
+| --- | --- |
+| 0.31 µs | 999 of 999 |
+| 0.54 µs | none |
+| 0.67, 0.79, 0.92, 1.17 and 1.67 µs | none |
+
+The wait runs from the end of the instruction that drops the clock to the start of the one that reads the pin.
+So the rise takes between 0.31 and 0.54 µs, plus up to 0.19 µs because nobody knows at which clock of those two
+instructions the pin changes and is read.
+
+tidemu counts from the start of both instructions, which makes these two waits 0.42 and 0.65 µs. Its rise of 0.55 µs
+lies between them, so it gets every row of the table right. `--sdio-rise-us N` changes it, and 0 gives a perfect
+line. The other boards keep the perfect line because nobody measured them.
+
 ## CPU speed
 
 Two clocks per machine cycle at 48 MHz, the fastest setting the datasheet gives. On limehawk's radio
