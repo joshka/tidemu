@@ -104,6 +104,7 @@ The same probe tried these, on the same radio:
 | Reset values | 20 registers differ from the manual: F0C0 to F0CD are FF, F501, F504, F521 and F524 are 10, F520 and F523 are 20 | as on the radio |
 | WDCON after a reset | 04 after the watchdog's, 80 after a software reset | the same. Writing the 1 in bit 7 back doesn't restart the chip again (inferred). |
 | Watchdog | 1.40 s at the longest setting | the manual's table |
+| ADC | one reading at Fsys/128 was timed, by asking in a loop whether it was ready. That fits 2036 to 2072 clocks. | 16 ADC clocks (2048), inferred from that. The manual says 18.5. Other dividers weren't tried. |
 | SPI | 45.5 ms to fill the screen | 39.3 ms. The rest is unexplained. |
 
 Pins, noise and the chip's serial number differ from the radio's. After a reset the radio's pins read what the board puts on

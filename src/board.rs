@@ -285,6 +285,8 @@ pub struct Board {
     pub wdt_reset_enabled: bool,
     pub reset_request: Option<&'static str>,
     // ADC
+    /// Clocks the conversion takes, from the write that starts it until that instruction ends.
+    adc_starting: Option<u64>,
     adc_done_at: Option<u64>,
     /// Battery conversions started in these windows (s) never finish (`adc-dead`).
     pub adc_dead: Vec<(f64, f64)>,
@@ -397,6 +399,7 @@ impl Board {
             wdt_resets: 0,
             wdt_reset_enabled: true,
             reset_request: None,
+            adc_starting: None,
             adc_done_at: None,
             adc_dead: Vec::new(),
             adc_values,
@@ -592,6 +595,7 @@ impl Board {
             self.xsfr[(a - 0xF000) as usize] = v;
         }
         self.wdt_count = 0;
+        self.adc_starting = None;
         self.adc_done_at = None;
         // Nothing that was under way carries over: a byte on the SPI bus, or part of a timer count.
         self.spi_done_at = 0;
@@ -902,7 +906,7 @@ impl Board {
         let dt = x as u64;
         self.tsys_frac = x - dt as f64;
         self.tsys += dt;
-        self.mdu.instruction_done(self.tsys);
+        self.start_units();
         self.timer(0, dt);
         self.timer(1, dt);
         self.wdt(dt);
@@ -912,6 +916,21 @@ impl Board {
             }
         }
         self.uarts();
+    }
+
+    /// Start what the instruction that just ended wrote to: these units count from there.
+    fn start_units(&mut self) {
+        self.mdu.instruction_done(self.tsys);
+        if let Some(clocks) = self.adc_starting.take() {
+            self.adc_done_at = Some(self.tsys + clocks);
+        }
+    }
+
+    /// Clocks of a battery or voltage reading: 16 periods of the ADC clock, which ADCON1.6-4 (ADCKS) sets to Fsys/2 to
+    /// Fsys/256. On a TD-H3 one reading with Fsys/128 was timed, by polling. The count fits 2036 to 2072 clocks, so 16
+    /// periods (2048) fit and the 18.5 of [S17] §24.2.4 (2368) don't. Other dividers weren't timed.
+    fn adc_clocks(&self) -> u64 {
+        16 * (2 << (self.s(ADCON1) >> 4 & 7))
     }
 
     /// Timers 0 and 1 ([S17] §TMOD/TCON/CKCON): TRn = TCON bit 4/6, TFn = bit 5/7, mode = TMOD bits 1:0 / 5:4,
@@ -1310,7 +1329,7 @@ impl Bus for Board {
             ADCON0 => {
                 let dead = { let t = self.secs(); self.adc_dead.iter().any(|&(a, b)| t >= a && t < b) };
                 if !dead && v & 0x02 != 0 && self.s(ADCON1) & 0x80 != 0 {
-                    self.adc_done_at = Some(self.tsys + 200);
+                    self.adc_starting = Some(self.adc_clocks());
                 }
             }
             SBUF0 | SBUF1 => {
