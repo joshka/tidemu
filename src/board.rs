@@ -869,6 +869,11 @@ impl Board {
     /// Resolve the key matrix: each pressed key joins its row and column line; a group is low
     /// if any member is driven low (or is ground). `keys` hold logical (TD-H3) positions.
     fn keypad(&mut self) {
+        if self.cfg.rows_idle_low {
+            for &(p, b) in self.cfg.rows {
+                self.set_in(p, b, false);
+            }
+        }
         if self.keys.is_empty() {
             return;
         }
@@ -1681,6 +1686,24 @@ mod tests {
         assert_eq!(b.xread(EMU_MARKER_ADDR), b'H');
         assert!(b.xram_oob.is_empty());
     }
+    /// Two states measured on a TD-H3. Released rows read low with nothing pressed, and also with the light key, 1 and 3,
+    /// so they can't show that chord. The columns can: it pulls down PTT-A's (P2.3) and the light key's own (P2.5), and
+    /// leaves P2.4 alone.
+    #[test]
+    fn released_rows_read_low() {
+        let (p0, p2) = (0x80, 0xA0);
+        let mut b = Board::new(&[0x80, 0xFE], Vec::new(), vec![0xFF; 8192]);
+        b.tris[0] &= 0xF0;
+        b.tris[2] &= 0x07;
+        b.update_pins();
+        assert_eq!((b.sfr_read(p0, false) & 0x0F, b.sfr_read(p2, false) & 0xF8), (0, 0x38));
+        for key in [(ROW_GND, 2), (1, 2), (1, 0)] {
+            b.keys.insert(key);
+        }
+        b.update_pins();
+        assert_eq!((b.sfr_read(p0, false) & 0x0F, b.sfr_read(p2, false) & 0xF8), (0, 0x10));
+    }
+
     #[test]
     fn a_reset_ends_a_byte_and_a_timer_count_under_way() {
         let mut m = Machine::new(Board::new(&[0x80, 0xFE], Vec::new(), Vec::new()));

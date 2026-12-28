@@ -40,6 +40,10 @@ pub struct BoardConfig {
     /// `rows.len()` for "wired to ground", column index).
     pub rows: &'static [Pin],
     pub cols: &'static [Pin],
+    /// Do the rows read low while the MCU doesn't drive them? They do on a TD-H3 with nothing pressed, pull-ups on or off
+    /// [measured on one radio]. Holding 1, 2 or 3 there makes its row read high, unless a side key holds that key's
+    /// column down. This model still reads the row low. The other number keys weren't tried. Nobody has looked on an H8.
+    pub rows_idle_low: bool,
     /// Logical key (the TD-H3 matrix position used by key names, `ui::keys`) → physical position.
     pub key_map: fn((usize, usize)) -> Option<(usize, usize)>,
     pub lcd_dc: Pin,
@@ -119,6 +123,7 @@ pub static TD_H3: BoardConfig = BoardConfig {
     aliases: &[],
     rows: &[(0, 0), (0, 1), (0, 2), (0, 3), (2, 6), (2, 7)],
     cols: &[(2, 3), (2, 4), (2, 5)],
+    rows_idle_low: true,
     key_map: identity,
     lcd_dc: (0, 6),
     lcd_rst: Some((0, 7)),
@@ -202,6 +207,7 @@ pub static TD_H8B: BoardConfig = BoardConfig {
     aliases: &["h8b"],
     rows: H8_ROWS,
     cols: H8_COLS,
+    rows_idle_low: false,
     key_map: h8_key_map,
     lcd_dc: (0, 7),
     lcd_rst: Some((0, 3)),
@@ -241,6 +247,7 @@ const H8A: BoardConfig = BoardConfig {
     aliases: &["h8a"],
     rows: H8_ROWS,
     cols: H8_COLS,
+    rows_idle_low: false,
     key_map: h8_key_map,
     lcd_dc: (0, 7),
     // The rev A LCD CS is P0.6 (cleared before every LCD byte); the LCD model ignores CS, so it's listed under `other`.
