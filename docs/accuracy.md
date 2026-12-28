@@ -105,7 +105,23 @@ The same probe tried these, on the same radio:
 | WDCON after a reset | 04 after the watchdog's, 80 after a software reset | the same. Writing the 1 in bit 7 back doesn't restart the chip again (inferred). |
 | Watchdog | 1.40 s at the longest setting | the manual's table |
 | ADC | one reading at Fsys/128 was timed, by asking in a loop whether it was ready. That fits 2036 to 2072 clocks. | 16 ADC clocks (2048), inferred from that. The manual says 18.5. Other dividers weren't tried. |
-| SPI | 45.5 ms to fill the screen | 39.3 ms. The rest is unexplained. |
+| SPI | 45.5 ms to fill the screen | 45.5 ms, see below |
+
+**SPI.** With the right instruction times a screen fill took 39.3 ms, which left 6.2 ms to explain. The radio took 133.0 clocks a
+pixel, and no fixed time for a byte gives that. It fits if a byte waits for the next edge of the Fsys/4 bus clock and the
+"sent" flag comes 3 clocks after its last bit. That's inferred from this one loop, and how those clocks divide inside the chip is
+unknown. A second probe image then filled the screen with four other loops, eight times each. They weren't used for the model:
+
+| Loop | Radio, ms | tidemu, ms | tidemu before, ms |
+| --- | --- | --- | --- |
+| in C | 45.43 | 45.43 | 37.58 |
+| short | 39.63 | 39.63 | 33.48 |
+| short, clearing the flag | 43.73 | 43.73 | 37.58 |
+| short, looking for collisions | 43.01 to 43.09 | 43.03 to 43.10 | 36.21 |
+
+**Don't use tidemu to show that a firmware sends no byte too early.** The chip refuses a byte that's written while another is on
+its way, and says so in WCOL. The radio did that when the probe wrote two in a row. In tidemu the screen gets both and WCOL
+stays 0. Also, SPSR says "sent" here whenever no byte is on its way, even right after a reset, when the manual gives 0.
 
 Pins, noise and the chip's serial number differ from the radio's. After a reset the radio's pins read what the board puts on
 them, and tidemu's undriven pins read 1. Its serial number is all 0.

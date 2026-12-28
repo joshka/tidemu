@@ -112,6 +112,22 @@ const RESET_XSFR: [(u16, u8); 22] = [
 ];
 
 pub const XS_BOOTCON: u16 = 0xF691;
+/// Clocks of a byte on the SPI bus: 8 bits at Fsys/4, the fastest of [S17]'s SPI clocks and the one every known firmware
+/// sets. Slower ones aren't modelled.
+const SPI_CLOCKS: u64 = 32;
+/// The bus clock: a byte waits for its next edge.
+const SPI_EDGE: u64 = 4;
+/// Clocks from the last bit until SPSR shows that the byte is sent.
+///
+/// This and [`SPI_EDGE`] are inferred from one screen fill on a TD-H3, which took 133.0 clocks a pixel. Its loop asks for
+/// SPSR every 12 clocks, so a fixed transfer time would give 127 or 139. The average of the two needs a time that changes
+/// from byte to byte. Waiting for a clock edge does that, and then only 35 to 38 clocks in all fit. Four other fills,
+/// timed afterwards, agree within 0.1 %. How those clocks divide inside the chip is unknown.
+///
+/// Two things the chip does are missing. It refuses a byte written while another is on its way and sets WCOL ([S17]
+/// §21.5.1); here the LCD gets both. And SPISIF starts at 0 and is cleared by reading SPSR and then using SPDR; here SPSR
+/// says "sent" whenever no byte is on its way, even after a reset. So a firmware that sends too early looks fine.
+const SPI_FLAG: u64 = 3;
 pub const SOFTWARE_RESET: &str = "software reset (WDCON.SWRST)";
 /// Instructions after `TA = 0x55` during which a protected write is accepted.
 pub const TA_WINDOW: u64 = 3;
@@ -292,6 +308,8 @@ pub struct Board {
     pub adc_dead: Vec<(f64, f64)>,
     pub adc_values: BTreeMap<u8, u16>,
     // SPI
+    /// SPDR was written by the instruction that is running.
+    spi_starting: bool,
     spi_done_at: u64,
     // Flash IAP
     pub flash_log: Vec<String>,
@@ -403,6 +421,7 @@ impl Board {
             adc_done_at: None,
             adc_dead: Vec::new(),
             adc_values,
+            spi_starting: false,
             spi_done_at: 0,
             flash_log: Vec::new(),
             lcd: Lcd::new(),
@@ -598,6 +617,7 @@ impl Board {
         self.adc_starting = None;
         self.adc_done_at = None;
         // Nothing that was under way carries over: a byte on the SPI bus, or part of a timer count.
+        self.spi_starting = false;
         self.spi_done_at = 0;
         self.t_pre = [0; 2];
         self.ta_state = 0;
@@ -924,6 +944,9 @@ impl Board {
         if let Some(clocks) = self.adc_starting.take() {
             self.adc_done_at = Some(self.tsys + clocks);
         }
+        if std::mem::take(&mut self.spi_starting) {
+            self.spi_done_at = self.tsys.next_multiple_of(SPI_EDGE) + SPI_CLOCKS + SPI_FLAG;
+        }
     }
 
     /// Clocks of a battery or voltage reading: 16 periods of the ADC clock, which ADCON1.6-4 (ADCKS) sets to Fsys/2 to
@@ -1229,7 +1252,7 @@ impl Bus for Board {
             SBUF0 => return self.uart0.sbuf_in,
             SBUF1 => return self.uart1.sbuf_in,
             SPSR => {
-                return if self.tsys >= self.spi_done_at { self.s(SPSR) | 0x80 } else { self.s(SPSR) & 0x7F };
+                return if !self.spi_starting && self.tsys >= self.spi_done_at { self.s(SPSR) | 0x80 } else { self.s(SPSR) & 0x7F };
             }
             _ => {}
         }
@@ -1349,8 +1372,7 @@ impl Bus for Board {
                     self.note("SPDR write with SPI disabled".into());
                 }
                 self.lcd.byte(dc, v);
-                // 8 bits at the fastest SPI clock; Fsys/4 assumed [inferred].
-                self.spi_done_at = self.tsys + 32;
+                self.spi_starting = true;
                 *self.s_mut(SPSR) &= 0x7F;
             }
             MCTRL => {

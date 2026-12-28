@@ -8,11 +8,11 @@ font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
 eeprom  blank
 seconds 10
 key     6.0 menu 0.2
-expect-bk-write 6.39-6.41 47 6040      # mute BK AF first
-expect-pin      6.41-6.43 AMP 1        # then the amp
-expect-beep     6.41-6.43 1600-1700 22-26
-expect-pin      6.44-6.46 AMP 0
-expect-bk-write 6.47-6.49 47 6140      # restore after the amp is off
+expect-bk-write 6.41-6.43 47 6040      # mute BK AF first
+expect-pin      6.43-6.45 AMP 1        # then the amp
+expect-beep     6.43-6.45 1600-1700 22-26
+expect-pin      6.46-6.48 AMP 0
+expect-bk-write 6.49-6.51 47 6140      # restore after the amp is off
 key     7.0 exit 0.2
 signal  8-9:136.050:-60
 expect-audible  8.5 1
