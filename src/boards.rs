@@ -40,11 +40,9 @@ pub struct BoardConfig {
     /// `rows.len()` for "wired to ground", column index).
     pub rows: &'static [Pin],
     pub cols: &'static [Pin],
-    /// Do the rows read low while the MCU drives none of them? They do on a TD-H3 with nothing pressed, pull-ups on or off
-    /// [measured on one radio]. Holding 1, 2 or 3 there makes its row read high, unless a side key holds that key's
-    /// column down. This model still reads the row low. The other number keys weren't tried. With some rows driven, as in
-    /// NicFW's scan, nobody has looked, so an undriven one still reads high then. Nobody has looked on an H8 at all.
-    pub rows_idle_low: bool,
+    /// Seconds a column's pull-up needs to charge one matrix line's capacitor (R x C); every row and column has one such
+    /// capacitor. `None`: lines settle at once and an undriven row reads high (nobody has read an H8's schematic for this).
+    pub key_rc: Option<f64>,
     /// Logical key (the TD-H3 matrix position used by key names, `ui::keys`) → physical position.
     pub key_map: fn((usize, usize)) -> Option<(usize, usize)>,
     pub lcd_dc: Pin,
@@ -124,7 +122,7 @@ pub static TD_H3: BoardConfig = BoardConfig {
     aliases: &[],
     rows: &[(0, 0), (0, 1), (0, 2), (0, 3), (2, 6), (2, 7)],
     cols: &[(2, 3), (2, 4), (2, 5)],
-    rows_idle_low: true,
+    key_rc: Some(10e-6), // 10 kOhm (R90, R76, R2) and 1 nF (C241...C262) [S1 sheet 2]
     key_map: identity,
     lcd_dc: (0, 6),
     lcd_rst: Some((0, 7)),
@@ -208,7 +206,7 @@ pub static TD_H8B: BoardConfig = BoardConfig {
     aliases: &["h8b"],
     rows: H8_ROWS,
     cols: H8_COLS,
-    rows_idle_low: false,
+    key_rc: None,
     key_map: h8_key_map,
     lcd_dc: (0, 7),
     lcd_rst: Some((0, 3)),
@@ -248,7 +246,7 @@ const H8A: BoardConfig = BoardConfig {
     aliases: &["h8a"],
     rows: H8_ROWS,
     cols: H8_COLS,
-    rows_idle_low: false,
+    key_rc: None,
     key_map: h8_key_map,
     lcd_dc: (0, 7),
     // The rev A LCD CS is P0.6 (cleared before every LCD byte); the LCD model ignores CS, so it's listed under `other`.
