@@ -257,6 +257,17 @@ enum Mask {
     Area(usize, usize, usize, usize),
 }
 
+/// An `expect-screen` line with its hash replaced or filled in. Keeps a `mask` or `area` and the comment.
+fn with_hash(line: &str, hash: u64) -> String {
+    let (code, comment) = line.split_at(line.find('#').unwrap_or(line.len()));
+    let words: Vec<&str> = code.split_whitespace().collect();
+    let mut new = format!("{} {} {hash:016x}", words[0], words[1]);
+    for word in words.iter().skip(3) {
+        new = format!("{new} {word}");
+    }
+    if comment.is_empty() { new } else { format!("{new}  {comment}") }
+}
+
 fn masked(px: &[u16], w: usize, m: Mask) -> Vec<u16> {
     px.iter()
         .enumerate()
@@ -1051,18 +1062,24 @@ impl Scenario {
             let text = std::fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
             let mut lines: Vec<String> = text.lines().map(String::from).collect();
             for (ln, h) in updates {
-                let l = &lines[ln - 1];
-                let (code, comment) = match l.find('#') { Some(c) => (&l[..c], &l[c..]), None => (l.as_str(), "") };
-                let w: Vec<&str> = code.split_whitespace().collect();
-                let mut new = format!("{} {} {:016x}", w[0], w[1], h);
-                if !comment.is_empty() {
-                    new = format!("{new}  {comment}");
-                }
-                lines[ln - 1] = new;
+                lines[ln - 1] = with_hash(&lines[ln - 1], h);
             }
             std::fs::write(&self.path, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
         }
         let _ = FSYS;
         Ok(o)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_hash;
+
+    #[test]
+    fn updating_a_hash_keeps_the_rest_of_the_line() {
+        assert_eq!(with_hash("expect-screen 4.0", 0xAB), "expect-screen 4.0 00000000000000ab");
+        assert_eq!(with_hash("expect-screen 4.0 12  # home", 0xAB), "expect-screen 4.0 00000000000000ab  # home");
+        assert_eq!(with_hash("expect-screen 4.0 12 mask 0-15 # clock", 0xAB), "expect-screen 4.0 00000000000000ab mask 0-15  # clock");
+        assert_eq!(with_hash("expect-wire-screen 4 12 area 0-20 10-40", 0xAB), "expect-wire-screen 4 00000000000000ab area 0-20 10-40");
     }
 }
