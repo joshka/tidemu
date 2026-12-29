@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The command line: run an image, a scenario or the terminal interface, then print a report.
 
-use crate::board::{key, BootMap, Board, Machine};
+use crate::board::{drive_label, key, BootMap, Board, Machine};
 use crate::png;
 use std::collections::BTreeMap;
 
@@ -43,7 +43,8 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]\n       tidemu --sc
   --tx-sag RAW           battery counts lost while the BK4819 transmits
   --tx-sag-model M       TX load sag: default | R_MOHM:I_MA:TAU_MS (APC-duty scaled)
   --fm-station MHZ:RSSI   FM broadcast station for the RDA5807 (RSSI 0-127), repeatable
-  --log-pins             print every change of the LED/amp/RF-enable/torch outputs
+  --log-pins             legacy changes of driven high (1), low or released (0)
+  --log-drives           watched output changes, 0 = low, 1 = high, z = released
   --noise-floor DBM      RSSI with no signal (default -125)
   --settle-us N          simple step instead of the measured ~20 ms climb: REG_67 reads the floor for N µs after a REG_38/39 write
   --fm-sda-low           on TD-H3, released P3.6 stays low on the FM/U4 wire (also with --scenario)
@@ -59,6 +60,7 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]\n       tidemu --sc
   --trace-u4             decode the U4 voice chip wire (P4.2 clock, P3.6 data)
   --diagnostic-out FILE  bounded JSONL capture (headless app runs)
   --trace-bk --trace-eeprom --trace-lcd --trace-io --trace-i2c --trace-rda
+                         --trace-bk and --trace-io include watched drive changes
   --trace-audio          log amp (P4.3) / REG_47 / AF DAC / FM mute changes and P4.6 beeps (Hz, ms)
   --profile              print the hottest PCs
   --trace-calls A,B,...  count callers (return address − 3) of each entry to A, B…; --call-log prints each
@@ -108,7 +110,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             return Err(format!("unexpected {a}\n{USAGE}"));
         }
         let k = a[2..].to_string();
-        let flag = (k.starts_with("trace") && k != "trace-calls") || matches!(k.as_str(), "call-log" | "update" | "verbose" | "log-pins" | "tui" | "realtime" | "full-canvas" | "font-raw" | "profile" | "boot-fix" | "no-wdt-reset" | "log-rssi" | "fm-sda-low" | "skirt" | "help");
+        let flag = (k.starts_with("trace") && k != "trace-calls") || matches!(k.as_str(), "call-log" | "update" | "verbose" | "log-pins" | "log-drives" | "tui" | "realtime" | "full-canvas" | "font-raw" | "profile" | "boot-fix" | "no-wdt-reset" | "log-rssi" | "fm-sda-low" | "skirt" | "help");
         if flag {
             opt.insert(k, String::new());
             i += 1;
@@ -630,6 +632,11 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     if opt.contains_key("log-pins") {
         for (t, n, v) in &b.pin_events {
             println!("pin {t:9.4}s {n:11} {}", if *v { "1" } else { "0" });
+        }
+    }
+    if opt.contains_key("log-drives") {
+        for (t, name, drive) in &b.drive_events {
+            println!("drive {t:14.9}s {name:11} {}", drive_label(*drive));
         }
     }
     println!("notes: {:#?}", b.notes);

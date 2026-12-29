@@ -22,7 +22,9 @@
 //! model     cdcss-needs-ctc1                # opt-in model switches (chip/bk4819.rs)
 //! expect-wire-screen 4.75 9f3c0d2a11e4b7c8   # same mapping, hash before panel colour conversion
 //! expect-screen  4.75 9f3c0d2a11e4b7c8      # FNV-1a 64 of the glass (RGB565; 128×128, H8 160×128)
-//! expect-pin     4.0-4.2 AMP 1              # an AMP→1 transition inside the window
+//! expect-drive    4.0-4.2 AMP 1             # MCU starts driving high (0 low, 1 high, z released)
+//! expect-no-drive 0-8 VHF-TX-EN 0          # no transition to driven low
+//! expect-pin     4.0-4.2 AMP 1              # legacy transition (0 includes released)
 //! expect-no-pin  6.5-8 AMP 1                # no such transition inside the window
 //! expect-level   7.5 AMP 0                  # output level at a time
 //! expect-uart1   "lcd ok"                   # UART1 output contains this text (\n escapes)
@@ -90,7 +92,7 @@
 //! (default /tmp/tidemu-out). Files run `--jobs N` at a time ($TIDEMU_JOBS, default 4; `--update`: 1);
 //! results print in file order.
 
-use crate::board::{Board, Machine, FSYS};
+use crate::board::{drive_label, Board, Machine, FSYS};
 use crate::boards::BoardConfig;
 use crate::chip::{bk4819::Signal, font_rom::FontRom};
 use crate::png;
@@ -111,6 +113,7 @@ enum Expect {
     Uart1Lost { min: u32, max: u32 },
     Screen { t: f64, wire: bool, hash: Option<u64>, mask: Option<Mask>, line: usize },
     Pin { t0: f64, t1: f64, pin: String, level: bool, want: bool },
+    Drive { t0: f64, t1: f64, pin: String, drive: Option<bool>, want: bool },
     Level { t: f64, pin: String, level: bool },
     Uart1Text(String),
     Uart1Count { span: Option<(f64, f64)>, n: usize, text: String },
@@ -194,7 +197,7 @@ pub struct Scenario {
     log_rssi: bool,
     rssi_climb: bool,
     tone_ms: f64,
-    /// `--trace-bk`: print every register write.
+    /// `--trace-bk` prints register writes and watched drive changes.
     pub trace_bk: bool,
     skirt: bool,
     fc_any_path: bool,
@@ -503,6 +506,22 @@ impl Scenario {
                     let (t0, t1) = span(w[1]).map_err(err)?;
                     sc.expects.push(Expect::Pin { t0, t1, pin: w[2].into(), level: level(w[3]).map_err(err)?, want: w[0] == "expect-pin" });
                 }
+                "expect-drive" | "expect-no-drive" => {
+                    if w.len() != 4 {
+                        return Err(err(format!("{} needs FROM-TO NAME 0|1|z", w[0])));
+                    }
+                    let (t0, t1) = span(w[1]).map_err(err)?;
+                    if !t0.is_finite() || !t1.is_finite() || t0 < 0.0 || t0 > t1 {
+                        return Err(err(format!("bad drive window {}", w[1])));
+                    }
+                    let drive = match w[3] {
+                        "0" => Some(false),
+                        "1" => Some(true),
+                        "z" => None,
+                        v => return Err(err(format!("expected drive 0, 1 or z, got {v}"))),
+                    };
+                    sc.expects.push(Expect::Drive { t0, t1, pin: w[2].into(), drive, want: w[0] == "expect-drive" });
+                }
                 "expect-level" => { need(4)?; sc.expects.push(Expect::Level { t: num(w[1]).map_err(err)?, pin: w[2].into(), level: level(w[3]).map_err(err)? }) }
                 "expect-uart1" => {
                     let s = line.trim_start()["expect-uart1".len()..].trim();
@@ -625,7 +644,7 @@ impl Scenario {
             return Err(format!("{}: no app", path.display()));
         }
         for e in &sc.expects {
-            if let Expect::Pin { pin, .. } | Expect::Level { pin, .. } = e {
+            if let Expect::Pin { pin, .. } | Expect::Drive { pin, .. } | Expect::Level { pin, .. } = e {
                 if !sc.board.watched.iter().any(|w| w.2 == pin) {
                     return Err(format!("{}: unknown pin {pin} on {}; known: {:?}", path.display(), sc.board.name, sc.board.watched.iter().map(|w| w.2).collect::<Vec<_>>()));
                 }
@@ -804,6 +823,7 @@ impl Scenario {
                         prior_rf_writes += old.rf_writes();
                         prior_tx.push((old.secs(), std::mem::take(&mut old.tx_log), std::mem::take(&mut old.bk.timed_writes)));
                         b.tsys = old.tsys;
+                        b.inherit_drive_history(old);
                         b.uart1.tx = old.uart1.tx.clone();
                         b.eeprom.dev.writes = old.eeprom.dev.writes.clone();
                         b.eeprom.dev.write_data_bytes = old.eeprom.dev.write_data_bytes;
@@ -951,6 +971,20 @@ impl Scenario {
                     let near: Vec<String> = b.pin_events.iter().filter(|(_, n, _)| n == pin).map(|(et, _, v)| format!("{et:.3}s→{}", *v as u8)).take(8).collect();
                     res(&mut o, ok, format!("{}pin {pin}→{} in {t0}-{t1}s{}", if *want { "" } else { "no " }, *level as u8,
                         match hit { Some(h) => format!(" (at {:.4}s)", h.0), None => format!(" (events: {})", near.join(" ")) }));
+                }
+                Expect::Drive { t0, t1, pin, drive, want } => {
+                    let changes = b.drive_events.iter().filter(|(t, n, _)| n == pin && t >= t0 && t <= t1);
+                    let hit = changes.clone().find(|(_, _, v)| v == drive);
+                    let detail = match hit {
+                        Some((t, _, _)) => format!(" at {t:.9}s"),
+                        None if *want => {
+                            let seen: Vec<_> = changes.take(8).map(|(t, _, v)| format!("{t:.9}s→{}", drive_label(*v))).collect();
+                            if seen.is_empty() { " (no transitions)".into() } else { format!(" (saw {})", seen.join(" ")) }
+                        }
+                        None => String::new(),
+                    };
+                    res(&mut o, hit.is_some() == *want, format!("{}drive {pin}→{} in {t0}-{t1}s{detail}",
+                        if *want { "" } else { "no " }, drive_label(*drive)));
                 }
                 Expect::Level { t, pin, level } => {
                     let got = got_level[i];

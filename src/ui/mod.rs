@@ -182,7 +182,7 @@ pub struct Status {
     /// REG_0C sub-tone match bits (15:14 CDCSS, 11:10 CTC).
     pub subtone_bits: u16,
     /// Watched outputs by name, in board `cfg.watched` order (TD-H3: [`crate::board::WATCHED`]): RX/TX LEDs, AMP, RF enables, TORCH, KEY-LIGHT.
-    /// The value is the raw line level (high = true), as in scenarios and `--log-pins`.
+    /// True means driven high. Low and released both read false, as in `--log-pins`.
     pub outputs: Vec<(&'static str, bool)>,
     /// The same outputs as (display label, function active), with active-low lines inverted:
     /// the RF path enables (`*-EN`) are active-low [inferred], so "VHF-TX" is active when P4.5 is low. Front ends show this, not `outputs`.

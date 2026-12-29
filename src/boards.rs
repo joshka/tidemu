@@ -62,7 +62,7 @@ pub struct BoardConfig {
     pub rf_sck: Pin,
     /// Jack PTT input (UART1 RXD as GPIO when P11CFG = 0).
     pub ptt: Pin,
-    /// Outputs logged as pin events (scenario `expect-pin`, UI indicators).
+    /// Outputs logged as drive and pin events (`expect-drive`, `expect-pin`, UI indicators).
     pub watched: &'static [(usize, u8, &'static str)],
     /// Nets that are known but have no device model (beeper, ADC, PWM outputs, …). The pin-use
     /// report treats these as expected.

@@ -79,7 +79,9 @@ expect-no-writes eeprom-data              # no write data accepted, even without
 model     cdcss-needs-ctc1                # opt-in model switches (chip/bk4819.rs)
 expect-wire-screen 4.75 9f3c0d2a11e4b7c8   # same mapping, hash before panel colour conversion
 expect-screen  4.75 9f3c0d2a11e4b7c8      # FNV-1a 64 of the glass (RGB565; 128×128, H8 160×128)
-expect-pin     4.0-4.2 AMP 1              # an AMP→1 transition inside the window
+expect-drive    4.0-4.2 AMP 1             # MCU starts driving high (0 low, 1 high, z released)
+expect-no-drive 0-8 VHF-TX-EN 0          # no transition to driven low
+expect-pin     4.0-4.2 AMP 1              # legacy transition (0 includes released)
 expect-no-pin  6.5-8 AMP 1                # no such transition inside the window
 expect-level   7.5 AMP 0                  # output level at a time
 expect-uart1   "lcd ok"                   # UART1 output contains this text (\n escapes)
@@ -150,7 +152,40 @@ for the whole run, including power cycles. The default is pulled up.
 `--key-high` on the command line overrides the scenario for the entire run, including power cycles.
 See [keypad timing](accuracy.md#td-h3-keypad) for a comparison.
 
-Pin names are listed in the `watched` table of each board in `src/boards.rs`. `--log-pins` prints them as they change.
+## Watched pins
+
+Use the names in the board's `watched` table in `src/boards.rs`. Both
+`expect-drive FROM-TO NAME 0|1|z` and `expect-no-drive FROM-TO NAME 0|1|z` check **transitions**
+within an inclusive window in seconds. The state is what the MCU drives. A `0` is driven low,
+`1` is driven high, and `z` means the MCU has released the pin (high impedance). External circuitry
+determines the voltage of a released line.
+
+Pins start released, so there is no initial `z` event. The first instruction can drive a pin at time
+zero. Writing its current state again or changing an input's latch produces no transition. A reset
+or `power-cycle` releases outputs and the drive history spans all boots.
+
+For example, when the watchdog interrupts firmware holding both active-low transmit enables high,
+check that the MCU releases them and never drives them low during a five-second run.
+
+```text
+expect-drive    0-5 VHF-TX-EN z
+expect-drive    0-5 UHF-TX-EN z
+expect-no-drive 0-5 VHF-TX-EN 0
+expect-no-drive 0-5 UHF-TX-EN 0
+expect-no-tx
+```
+
+A pin held low since before the window has no new low transition. Use `expect-no-tx` for the
+transmit path, power control and radio chip together.
+
+The legacy `expect-pin` and `expect-no-pin` check changes in “driven high” after time zero.
+Both a driven low and a release count as `0`. A high-to-released transition therefore matches
+`expect-pin … 0`, while a released-to-low transition is invisible to it. `expect-level` samples
+the same two-state value at a time. Legacy pin events start over on `power-cycle`.
+
+For a headless `--app` run, `--log-drives` prints the three states and `--log-pins` retains the
+legacy values. `--trace-bk` adds `[drive]` lines alongside `[pin]` lines, including in scenarios.
+`--trace-io` also prints `[drive]` lines during an `--app` run.
 
 ## Capture a run
 
@@ -158,6 +193,7 @@ Pin names are listed in the `watched` table of each board in `src/boards.rs`. `-
 sequence number and the emulated clock:
 
 - keys pressed and released
+- watched drive transitions (`gpio_drive` records port, bit, name and drive as `"0"`, `"1"` or `"z"`)
 - radio tuning and signal readings
 - traffic to the FM chip, and what the CPU read from its data pin
 - how many pixels were drawn in each millisecond

@@ -257,8 +257,16 @@ pub fn raw_key(name: &str) -> Option<(usize, usize)> {
     Some((RAW_ROW + r.parse::<usize>().ok()?, c.parse().ok()?))
 }
 
-/// TD-H3 outputs logged by `pin_events`; other boards: `Board::cfg.watched`.
+/// TD-H3 outputs logged by `drive_events` and `pin_events`. Other boards use `Board::cfg.watched`.
 pub const WATCHED: &[(usize, u8, &str)] = TD_H3.watched;
+
+pub(crate) fn drive_label(drive: Option<bool>) -> &'static str {
+    match drive {
+        Some(false) => "0",
+        Some(true) => "1",
+        None => "z",
+    }
+}
 
 /// Per-pin use seen in a run: bit set if the firmware drove the pin as an output with both levels
 /// (`toggled`) or sampled it as an input (`sampled`). Reported for pins the board config doesn't name.
@@ -372,7 +380,10 @@ pub struct Board {
     /// MOVX @Ri accesses, and how many of them another [`RiPage`] would have sent elsewhere.
     pub movx_ri_count: u64,
     pub movx_ri_differ: u64,
-    pins_last: u16,
+    /// Watched outputs by port. Serial clocks and other unrelated pins change frequently.
+    watched_mask: [u8; 6],
+    driven_last: [u8; 6],
+    high_last: [u8; 6],
     apc_last: u16,
     /// TX timeline for `expect-tx-safety` / `expect-no-tx`: a sample whenever the RF path
     /// pins, APC duty or the RF chip's TX state change.
@@ -381,7 +392,10 @@ pub struct Board {
     pub trace_u4: bool,
     u4_last_clk: Option<bool>,
     pub u4_edges: Vec<(f64, bool, bool)>,
-    /// (time, pin name, new level) for the WATCHED outputs.
+    /// (seconds, watched pin, new MCU drive). Some(false) drives low, Some(true) high,
+    /// and None releases the pin. This says nothing about voltage on an input.
+    pub drive_events: Vec<(f64, &'static str, Option<bool>)>,
+    /// Legacy changes of "driven high" after time zero. Both low and released are false.
     pub pin_events: Vec<(f64, &'static str, bool)>,
     /// Audio path observer (src/audio.rs): sources, amp, P4.6 beeps.
     pub audio: crate::audio::AudioMonitor,
@@ -478,12 +492,18 @@ impl Board {
             movx_ri: RiPage::Zero,
             movx_ri_count: 0,
             movx_ri_differ: 0,
-            pins_last: 0,
+            watched_mask: cfg.watched.iter().fold([0; 6], |mut mask, &(p, b, _)| {
+                mask[p] |= 1 << b;
+                mask
+            }),
+            driven_last: [0; 6],
+            high_last: [0; 6],
             apc_last: 0,
             tx_log: Vec::new(),
             trace_u4: false,
             u4_last_clk: None,
             u4_edges: Vec::new(),
+            drive_events: Vec::new(),
             pin_events: Vec::new(),
             audio: Default::default(),
             battery: Default::default(),
@@ -816,7 +836,6 @@ impl Board {
         }
     }
 
-    /// Record changes on the board's indicator and RF-path outputs.
     /// Feed the audio observer: amp and BEEP outputs, BK4819 REG_47/REG_30, RDA5807 mute.
     /// Pins from the board config: "AMP" in `cfg.watched` (H3 P4.3, H8 P5.3), "BEEP" in `cfg.other` (P4.6 on all boards).
     fn sample_audio(&mut self) {
@@ -834,13 +853,58 @@ impl Board {
         self.audio.sample(now, i);
     }
 
-    fn log_pins(&mut self) {
-        let mut v = 0u16;
-        for (i, &(p, b, _)) in self.cfg.watched.iter().enumerate() {
-            if self.drive(p, b) == Some(true) {
-                v |= 1 << i;
+    fn record_drive(&mut self, port: usize, bit: u8, name: &'static str, drive: Option<bool>) {
+        let t = self.secs();
+        self.drive_events.push((t, name, drive));
+        if self.bk.trace || self.trace_io {
+            crate::diag!("[drive] t={t:.9} {name}={}", drive_label(drive));
+        }
+        if let Some(trace) = &self.bk.diagnostic {
+            trace.event(self.tsys, "gpio_drive", || serde_json::json!({
+                "port":port, "bit":bit, "name":name, "drive":drive_label(drive),
+            }));
+        }
+    }
+
+    /// Battery removal releases any remaining outputs. Keep the drive history across
+    /// the fresh board in a power-cycle scenario, leaving legacy pin events per boot.
+    pub(crate) fn inherit_drive_history(&mut self, old: &mut Board) {
+        self.drive_events = std::mem::take(&mut old.drive_events);
+        for &(port, bit, name) in self.cfg.watched {
+            if old.drive(port, bit).is_some() {
+                self.record_drive(port, bit, name, None);
             }
         }
+    }
+
+    fn log_drives(&mut self) {
+        // Only walk the named pins when one changed. Latch writes to inputs don't count.
+        let driven = std::array::from_fn(|p| self.tris[p] & self.watched_mask[p]);
+        let high = std::array::from_fn(|p| self.latch[p] & driven[p]);
+        if driven == self.driven_last && high == self.high_last {
+            return;
+        }
+        for &(port, bit, name) in self.cfg.watched {
+            let mask = 1 << bit;
+            let high_changed = (high[port] ^ self.high_last[port]) & mask != 0;
+            if !high_changed && (driven[port] ^ self.driven_last[port]) & mask == 0 {
+                continue;
+            }
+            self.record_drive(port, bit, name, self.drive(port, bit));
+            // Keep the original projection for expect-pin and tools parsing [pin] lines.
+            if self.tsys > 0 && high_changed {
+                let value = high[port] & mask != 0;
+                if self.bk.trace {
+                    crate::diag!("[pin] t={:.4} {name} {}", self.secs(), value as u8);
+                }
+                self.pin_events.push((self.secs(), name, value));
+            }
+        }
+        self.driven_last = driven;
+        self.high_last = high;
+    }
+
+    fn log_pins(&mut self) {
         // With --trace-bk, also log APC (PWM1 duty, XSFR F142/F143) changes in line with the BK writes.
         let apc = self.xs(0xF142) as u16 | (self.xs(0xF143) as u16) << 8;
         if self.battery.sag.is_some() {
@@ -856,20 +920,7 @@ impl Board {
             }
             self.apc_last = apc;
         }
-        if v != self.pins_last {
-            let diff = v ^ self.pins_last;
-            if self.tsys > 0 {
-                for (i, &(_, _, name)) in self.cfg.watched.iter().enumerate() {
-                    if diff & (1 << i) != 0 {
-                        if self.bk.trace {
-                            crate::diag!("[pin] t={:.4} {} {}", self.secs(), name, (v >> i) & 1);
-                        }
-                        self.pin_events.push((self.secs(), name, v & (1 << i) != 0));
-                    }
-                }
-            }
-            self.pins_last = v;
-        }
+        self.log_drives();
         self.log_tx(apc);
     }
 
