@@ -123,11 +123,30 @@ unknown. A second probe image then filled the screen with four other loops, eigh
 its way, and says so in WCOL. The radio did that when the probe wrote two in a row. In tidemu the screen gets both and WCOL
 stays 0. Also, SPSR says "sent" here whenever no byte is on its way, even right after a reset, when the manual gives 0.
 
-Pins, noise and the chip's serial number differ from the radio's. After a reset the radio's pins read what the board puts on
-them, and tidemu's undriven pins read 1, except the keypad's rows while none of them is driven. Its serial number is all 0.
+Pins, noise and the chip's serial number differ from the radio's. Most undriven pins in tidemu read 1. The keypad
+below is an exception. The chip's serial number reads as all 0.
 
-On the radio those rows read low too with nothing pressed, with the CPU's pull-ups on or off. Holding `1`, `2` or `3`
-made its row read high, unless a side key held that key's column down. tidemu still reads the row low then.
+## TD-H3 keypad
+
+**Observed on one radio.** A probe drove all six rows low and released them. With no key pressed the rows
+read low and the columns high, even after enabling the CPU's pull-ups for about 18 µs. Holding `1`, `2` or
+`3` lifted their shared row, unless a side key grounded the same column. Flashlight held with `1` and `3`
+pulled down both its own column and PTT-A's. Using `2` in place of `3` pulled down PTT-B's instead.
+A different probe recognized 20 individual presses of each of the 19 keys. It allowed about 18 µs for a
+column to rise before testing the side keys. Neither probe measured a voltage.
+
+**Circuit model.** Each pressed key connects a row to a column. A side key grounds its column. A driven
+group settles immediately in the model. When switches join floating lines, they share charge in proportion
+to their capacitances. Each line has 1 nF and each column another 100 pF and a 10 kΩ pull-up
+([S1, sheet 2](sources.md)). Enabling a CPU pull-up with P0UP or P2UP adds a typical 32 kΩ in parallel
+([S16, p. 35 and S17, §7.1](sources.md)). With no pull-up an isolated row keeps its last voltage.
+The H8 models still settle immediately and read undriven rows high.
+
+**Inferred timing.** A column grounded through one pressed key rises with a time constant of
+10 kΩ × 2.1 nF = 21 µs. The default switching point of half the supply gives 14.6 µs to read high.
+The datasheet guarantees a high at 0.7 of the supply, which would take 25.3 µs. The actual switching point,
+component tolerances, leakage and recovery with several keys held are unknown. Contact bounce is left to
+the input script.
 
 ## FM broadcast on the TD-H3
 

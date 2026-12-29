@@ -194,13 +194,28 @@ impl Uart {
     }
 }
 
-/// The part of the supply from which a rising key line reads high. The CMS80F261x datasheet promises it only at 0.7, but
-/// a TD-H3 registered 380 of 380 presses, all 19 keys, with a scan that looks 18 us after letting the row go [measured on
-/// one radio]. With the schematic's parts that puts it at 0.58 or less. Half the supply is a guess below that.
+/// Switching point as a fraction of supply. One TD-H3 registered all 380 presses
+/// in a probe that left about 18 µs for recovery. Half supply fits that result,
+/// but the precise voltage and timing have not been measured (docs/accuracy.md).
 const KEY_HIGH: f64 = 0.5;
 
 /// A TD-H3 column has 100 pF more at the CPU's pin than a row has (C2, C7, C225 [S1 sheet 2]), as a part of a line's 1 nF.
 const KEY_COLUMN_EXTRA: f64 = 0.1;
+
+/// Only changes on matrix pins can change a charging group. In particular,
+/// toggling a serial clock must not reconnect the keypad.
+#[derive(Default, PartialEq, Eq)]
+struct KeyPins {
+    outputs: [u8; 6],
+    high: [u8; 6],
+    pull_up: [u8; 6],
+}
+
+#[derive(Clone, Copy)]
+struct KeyLine {
+    voltage: f64, // fraction of supply
+    rate: f64,    // 1 / (R C) per second, zero while driven or floating
+}
 
 /// Logical row index meaning "wired straight to ground" (keys the scan finds with no row driven).
 /// Logical keys use the TD-H3 matrix (6 rows × 3 columns); `BoardConfig::key_map` maps them.
@@ -291,16 +306,12 @@ pub struct Board {
     pub latch: [u8; 6],
     pub tris: [u8; 6],
     pins_in: [u8; 6],
-    /// Keypad lines with capacitors (`BoardConfig::key_rc`): the part of the supply each stands at, rows then columns;
-    /// the group each is in (joined by pressed keys); and when that was worked out.
-    key_v: Vec<f64>,
-    key_group: Vec<usize>,
-    /// Which of them a pin or ground held, as of then: such a line didn't charge until now, whatever the pins do next.
-    key_held: Vec<bool>,
-    key_rising: bool,
+    /// Lines on a board with capacitors, indexed by row, ground, then column.
+    key_lines: Vec<KeyLine>,
+    key_mask: [u8; 6],
+    key_from: Option<(KeyPins, BTreeSet<(usize, usize)>)>,
     key_t: u64,
-    /// What the groups were worked out from: the ports' latches and directions, and the keys that are down.
-    key_from: Option<([u8; 6], [u8; 6], BTreeSet<(usize, usize)>)>,
+    key_samples: u64,
     pub tsys: u64,
     /// CPU speed: at 2 an instruction takes the clocks in `clocks.rs`, at 3 half as many again. (The name is from when the
     /// CPU counted cycles of two clocks.) Fractions of a clock carry over in `tsys_frac`.
@@ -423,12 +434,14 @@ impl Board {
             latch: [0xFF; 6],
             tris: [0; 6],
             pins_in: [0xFF; 6],
-            key_v: Vec::new(),
-            key_group: Vec::new(),
-            key_held: Vec::new(),
-            key_rising: false,
-            key_t: 0,
+            key_lines: Vec::new(),
+            key_mask: cfg.rows.iter().chain(cfg.cols).fold([0; 6], |mut mask, &(p, b)| {
+                mask[p] |= 1 << b;
+                mask
+            }),
             key_from: None,
+            key_t: 0,
+            key_samples: 0,
             tsys: 0,
             tsys_per_cycle: 2.0,
             tsys_frac: 0.0,
@@ -605,8 +618,11 @@ impl Board {
                 v.push(("bk4819-squelch-thresholds", f64::NAN, sq));
             }
         }
-        if self.pin_use_sampled_any(self.cfg.cols) {
+        if self.key_samples > 0 || self.pin_use_sampled_any(self.cfg.cols) {
             v.push(("keypad-column-pullups", f64::NAN, 1));
+        }
+        if self.key_samples > 0 {
+            v.push(("keypad-input-threshold", f64::NAN, self.key_samples));
         }
         if self.wdt_max_gap > 0 {
             v.push(("wdt-period", f64::NAN, self.wdt_max_gap * 100 / self.wdt_period()));
@@ -893,13 +909,22 @@ impl Board {
     /// Resolve the key matrix: each pressed key joins its row and column line; a group is low
     /// if any member is driven low (or is ground). `keys` hold logical (TD-H3) positions.
     fn keypad(&mut self) {
-        self.charge_lines();
-        if self.key_from.as_ref().is_some_and(|f| f.0 == self.latch && f.1 == self.tris && f.2 == self.keys) {
-            self.set_lines(); // no pin and no key has changed
-            return;
-        }
         if self.keys.is_empty() && self.cfg.key_rc.is_none() {
             return;
+        }
+        let mut pins = KeyPins::default();
+        if self.cfg.key_rc.is_some() {
+            self.charge_lines();
+            for (p, &mask) in self.key_mask.iter().enumerate() {
+                pins.outputs[p] = self.tris[p] & mask;
+                pins.high[p] = self.latch[p] & pins.outputs[p];
+                // PxUP, CMS80F261x manual [S17 §7.1]. Changes call update_pins() at the write.
+                pins.pull_up[p] = self.xsfr[16 * p + 10] & mask;
+            }
+            if self.key_from.as_ref().is_some_and(|(old, keys)| *old == pins && *keys == self.keys) {
+                self.set_lines();
+                return;
+            }
         }
         let (rows, cols) = (self.cfg.rows, self.cfg.cols);
         let gnd = rows.len();
@@ -939,10 +964,12 @@ impl Board {
                 low[g] = true;
             }
         }
-        if self.cfg.key_rc.is_some() {
-            let group: Vec<usize> = (0..n_nodes).map(|n| find(&mut parent, n)).collect();
-            self.join_lines(group, &low);
-            self.key_from = Some((self.latch, self.tris, self.keys.clone()));
+        if let Some(rc) = self.cfg.key_rc {
+            for n in 0..n_nodes {
+                parent[n] = find(&mut parent, n);
+            }
+            self.join_lines(&parent, &pins, &low, rc);
+            self.key_from = Some((pins, self.keys.clone()));
             self.set_lines();
             return;
         }
@@ -954,29 +981,16 @@ impl Board {
         }
     }
 
-    /// Let the lines charge from when they were last looked at until now. A group with a column rises towards the
-    /// supply through its pull-ups. One without keeps its level: nothing on the board pulls a lone row, and the CPU's own
-    /// pull-ups (PxUP, about 32 kOhm) aren't modelled.
+    /// Integrate the *old* circuit up to this port write, switch change or read.
+    /// This also covers pulses between reads and a switch opening mid-rise.
     fn charge_lines(&mut self) {
         let dt = (self.tsys - self.key_t) as f64 / FSYS as f64;
         self.key_t = self.tsys;
-        let Some(rc) = self.cfg.key_rc else { return };
-        if !self.key_rising || dt == 0.0 {
-            return;
-        }
-        let gnd = self.cfg.rows.len();
-        self.key_rising = false;
-        for g in 0..self.key_v.len() {
-            let lines: Vec<usize> = (0..self.key_v.len()).filter(|&n| self.key_group[n] == g).collect();
-            let pull_ups = lines.iter().filter(|&&n| n > gnd).count();
-            if pull_ups == 0 || lines.iter().any(|&n| self.key_held[n]) {
-                continue;
-            }
-            let caps = lines.len() as f64 + pull_ups as f64 * KEY_COLUMN_EXTRA;
-            let left = (-dt * pull_ups as f64 / (rc * caps)).exp();
-            for n in lines {
-                self.key_v[n] = 1.0 - (1.0 - self.key_v[n]) * left;
-                self.key_rising |= self.key_v[n] < 0.999;
+        if dt > 0.0 {
+            for line in &mut self.key_lines {
+                if line.rate > 0.0 && line.voltage < 1.0 {
+                    line.voltage = 1.0 - (1.0 - line.voltage) * (-dt * line.rate).exp();
+                }
             }
         }
     }
@@ -985,45 +999,53 @@ impl Board {
         let c = self.cfg;
         for (i, &(p, b)) in c.rows.iter().chain(c.cols).enumerate() {
             let n = if i < c.rows.len() { i } else { i + 1 }; // ground sits between them
-            self.set_in(p, b, self.key_v[n] >= KEY_HIGH);
+            self.set_in(p, b, self.key_lines[n].voltage >= KEY_HIGH);
         }
     }
 
-    fn key_drive(&self, n: usize) -> Option<bool> {
+    /// A driven group settles at once (100 Ω in series). Otherwise conserve charge
+    /// when joining lines, then charge their parallel capacitors through all pull-ups.
+    fn join_lines(&mut self, group: &[usize], pins: &KeyPins, low: &[bool], rc: f64) {
         let gnd = self.cfg.rows.len();
-        let (p, b) = if n < gnd { self.cfg.rows[n] } else if n == gnd { return Some(false) } else { self.cfg.cols[n - gnd - 1] };
-        self.drive(p, b)
-    }
-
-    /// The pins or keys may have changed: a driven group is at that level at once (100 Ohm in series), and lines just
-    /// joined share their charge.
-    fn join_lines(&mut self, group: Vec<usize>, low: &[bool]) {
-        let gnd = self.cfg.rows.len();
-        if self.key_v.is_empty() {
-            self.key_v = (0..group.len()).map(|n| if n > gnd { 1.0 } else { 0.0 }).collect();
+        if self.key_lines.is_empty() {
+            self.key_lines = (0..group.len()).map(|n| KeyLine {
+                voltage: if n > gnd { 1.0 } else { 0.0 },
+                rate: 0.0,
+            }).collect();
         }
         for g in 0..group.len() {
-            let lines: Vec<usize> = (0..group.len()).filter(|&n| group[n] == g).collect();
-            if lines.is_empty() {
+            if group[g] != g {
                 continue;
             }
-            if low[g] && lines.iter().any(|&n| self.key_drive(n) == Some(true)) {
+            let lines = (0..group.len()).filter(|&n| group[n] == g && n != gnd);
+            let (mut high, mut cap, mut charge, mut pull) = (false, 0.0, 0.0, 0.0);
+            for n in lines.clone() {
+                let (p, b) = if n < gnd { self.cfg.rows[n] } else { self.cfg.cols[n - gnd - 1] };
+                high |= pins.high[p] & (1 << b) != 0;
+                // Units of 1 nF and 1/(10 kΩ) [S1, sheet 2]. The CPU adds a
+                // typical 32 kΩ [S16 p. 35] only when PxUP enables it.
+                let c = if n > gnd { 1.0 + KEY_COLUMN_EXTRA } else { 1.0 };
+                cap += c;
+                charge += c * self.key_lines[n].voltage;
+                if n > gnd {
+                    pull += 1.0;
+                }
+                if pins.pull_up[p] & (1 << b) != 0 {
+                    pull += 10.0 / 32.0;
+                }
+            }
+            if low[g] && high {
                 self.note("a pressed key joins a key row driven high to a line held low".into());
             }
-            let v = if low[g] {
-                0.0
-            } else if lines.iter().any(|&n| self.key_drive(n) == Some(true)) {
-                1.0
+            let state = if low[g] || high {
+                KeyLine { voltage: if low[g] { 0.0 } else { 1.0 }, rate: 0.0 }
             } else {
-                lines.iter().map(|&n| self.key_v[n]).sum::<f64>() / lines.len() as f64
+                KeyLine { voltage: charge / cap, rate: pull / (rc * cap) }
             };
             for n in lines {
-                self.key_v[n] = v;
-                self.key_rising |= n > gnd && v < 0.999; // held low too: it rises once let go
+                self.key_lines[n] = state;
             }
         }
-        self.key_held = (0..group.len()).map(|n| self.key_drive(n).is_some()).collect();
-        self.key_group = group;
     }
 
     // ------------------------------------------------------------ time
@@ -1336,6 +1358,9 @@ impl Bus for Board {
             // Output pins read back their latch; inputs read the line.
             // Pin-use report: only bit instructions (JB/JNB/JBC, MOV C,bit, ANL/ORL C,[/]bit) say
             // which pin is read; byte reads are ignored.
+            // Count a whole-port read as one keypad sample when it includes an
+            // input on the matrix. Firmware may mask the byte after reading it.
+            let mut inputs = !self.tris[p];
             let op = self.code(self.pc);
             if matches!(op, 0x10 | 0x20 | 0x30 | 0xA2 | 0x82 | 0x72 | 0xB0 | 0xA0) {
                 let bit = self.code(self.pc.wrapping_add(1));
@@ -1348,8 +1373,12 @@ impl Bus for Board {
                             }));
                         }
                     }
-                    self.pin_use.sampled[p] |= !self.tris[p] & (1 << (bit & 7));
+                    inputs &= 1 << (bit & 7);
+                    self.pin_use.sampled[p] |= inputs;
                 }
+            }
+            if self.cfg.key_rc.is_some() && inputs & self.key_mask[p] != 0 {
+                self.key_samples += 1;
             }
             return (self.latch[p] & self.tris[p]) | (self.pins_in[p] & !self.tris[p]);
         }
@@ -1789,22 +1818,121 @@ mod tests {
         assert_eq!(b.xread(EMU_MARKER_ADDR), b'H');
         assert!(b.xram_oob.is_empty());
     }
-    /// Two states measured on a TD-H3. Released rows read low with nothing pressed, and also with the light key, 1 and 3,
-    /// so they can't show that chord (here they keep the low level they had). The columns can: it pulls down PTT-A's
-    /// (P2.3) and the light key's own (P2.5), and leaves P2.4 alone.
-    #[test]
-    fn released_rows_read_low() {
-        let (p0, p2) = (0x80, 0xA0);
+    fn key_board() -> Board {
         let mut b = Board::new(&[0x80, 0xFE], Vec::new(), vec![0xFF; 8192]);
-        b.tris[0] &= 0xF0;
-        b.tris[2] &= 0x07;
-        b.update_pins();
-        assert_eq!((b.sfr_read(p0, false) & 0x0F, b.sfr_read(p2, false) & 0xF8), (0, 0x38));
-        for key in [(ROW_GND, 2), (1, 2), (1, 0)] {
-            b.keys.insert(key);
+        b.sfr_write(P0, 0);
+        b.sfr_write(P2, 0);
+        b.sfr_write(P0TRIS, 0x0F);
+        b.sfr_write(P2TRIS, 0xC0);
+        b.sfr_write(P0TRIS, 0);
+        b.sfr_write(P2TRIS, 0);
+        b
+    }
+
+    fn switch(b: &mut Board, name: &str, down: bool) {
+        let pos = key(name).unwrap();
+        if down {
+            b.keys.insert(pos);
+        } else {
+            b.keys.remove(&pos);
         }
         b.update_pins();
-        assert_eq!((b.sfr_read(p0, false) & 0x0F, b.sfr_read(p2, false) & 0xF8), (0, 0x10));
+    }
+
+    #[test]
+    fn keypad_reads_include_whole_ports_but_exclude_latches_and_other_bits() {
+        let mut b = Board::new(&[0x20, 0xA2, 0], Vec::new(), Vec::new()); // JB P2.2, +0
+        b.sfr_read(P2, false);
+        b.sfr_read(P2, true);
+        assert_eq!(b.key_samples, 0);
+        b.pc = 2;
+        b.sfr_read(P2, false);
+        assert!(b.assumptions_relied().iter().any(|&(k, _, n)| k == "keypad-input-threshold" && n == 1));
+    }
+
+    /// States observed with all six rows released on one TD-H3. The digits share P0.1.
+    #[test]
+    fn keypad_released_rows_and_chords() {
+        for (digit, col) in [("1", 0x20), ("2", 0x10), ("3", 0x08)] {
+            let mut b = key_board();
+            assert_eq!(b.sfr_read(P0, false) & 0x0F, 0);
+            assert_eq!(b.sfr_read(P2, false) & 0xF8, 0x38);
+            switch(&mut b, digit, true);
+            b.tsys += 480_000; // 10 ms between samples in the probe
+            assert_eq!(b.sfr_read(P0, false) & 0x0F, 2);
+            switch(&mut b, "light", true);
+            assert_eq!(b.sfr_read(P0, false) & 0x0F, if digit == "1" { 0 } else { 2 });
+            switch(&mut b, "1", true);
+            assert_eq!(b.sfr_read(P0, false) & 0x0F, 0);
+            assert_eq!(b.sfr_read(P2, false) & 0xF8, 0x18 & !col);
+        }
+    }
+
+    #[test]
+    fn keypad_side_switches_and_ghosts() {
+        for (ptt, other, digit, col) in [("ptta", "pttb", "3", 8), ("pttb", "ptta", "2", 16)] {
+            let mut b = key_board();
+            switch(&mut b, ptt, true);
+            assert_eq!(b.sfr_read(P2, false) & 0x38, 0x38 ^ col);
+            switch(&mut b, other, true);
+            assert_eq!(b.sfr_read(P2, false) & 0x38, 0x20);
+            switch(&mut b, ptt, false);
+            b.tsys += 480_000;
+            assert_eq!(b.sfr_read(P2, false) & 0x38, 0x20 | col);
+
+            // Inference from the wiring. With both digits down the light key alone
+            // can keep the PTT's column low after the actual switch is released.
+            let mut b = key_board();
+            for name in [ptt, "light", "1", digit] {
+                switch(&mut b, name, true);
+            }
+            switch(&mut b, ptt, false);
+            b.tsys += 480_000;
+            assert_eq!(b.sfr_read(P2, false) & 0x38, 0x18 ^ col);
+            switch(&mut b, digit, false);
+            b.tsys += 48 * 18;
+            assert_eq!(b.sfr_read(P2, false) & 0x38, 0x18);
+        }
+    }
+
+    #[test]
+    fn keypad_charge_follows_switches_between_reads() {
+        let mut b = key_board();
+        // Two discharged 1 nF rows join one charged 1.1 nF column. Start
+        // at 1.1 / 3.1 of supply and cross half at 31 * ln(4/3.1) = 7.90 us.
+        switch(&mut b, "2", true);
+        switch(&mut b, "5", true);
+        b.tsys += 48 * 7;
+        assert_eq!(b.sfr_read(P2, false) & 0x10, 0);
+        b.tsys += 48;
+        assert_eq!(b.sfr_read(P2, false) & 0x10, 0x10);
+
+        // The row is grounded briefly, then released. Neither edge is read.
+        b.sfr_write(P0TRIS, 2);
+        b.tsys += 480;
+        b.sfr_write(P0TRIS, 0);
+        b.tsys += 48 * 10;
+        switch(&mut b, "5", false); // 10 us at 31 us, then only the 21 us load
+        b.tsys += 48 * 7;
+        assert_eq!(b.sfr_read(P2, false) & 0x10, 0);
+        b.tsys += 48;
+        assert_eq!(b.sfr_read(P2, false) & 0x10, 0x10);
+        assert_eq!(b.sfr_read(P0, false) & 3, 2); // the detached row stayed below half
+    }
+
+    #[test]
+    fn keypad_pullup_starts_at_the_register_write() {
+        let mut b = key_board();
+        b.tsys += 480_000;
+        b.xwrite(0xF00A, 2); // P0UP, 32 kΩ into 1 nF
+        b.xwrite(0xF02A, 0x80); // P2UP
+        b.tsys += 48 * 18;
+        assert_eq!(b.sfr_read(P0, false) & 0x0F, 0); // probe sample
+        assert_eq!(b.sfr_read(P2, false) & 0xC0, 0);
+        b.xwrite(0xF02A, 0);
+        b.tsys += 48 * 6;
+        assert_eq!(b.sfr_read(P0, false) & 0x0F, 2); // predicted crossing at 22.18 us
+        assert_eq!(b.sfr_read(P2, false) & 0xC0, 0);
     }
 
     /// Times to half the supply are 0.693 R C, with 1 nF for each line joined to the column and 100 pF at the pin. One key
@@ -1817,7 +1945,7 @@ mod tests {
             b.sfr_read(p2, false) & 0x38
         };
         // Keys 2; 2 and 5; and all six keys of P2.4's column.
-        for (rows, us) in [(vec![2], 14.6), (vec![2, 3], 21.5), (vec![0, 1, 2, 3, 4, 5], 49.2)] {
+        for (rows, us) in [(vec![1], 14.6), (vec![1, 0], 21.5), (vec![0, 1, 2, 3, 4, 5], 49.2)] {
             let mut b = Board::new(&[0x80, 0xFE], Vec::new(), vec![0xFF; 8192]);
             for r in &rows {
                 b.keys.insert((*r, 1));
@@ -1843,11 +1971,11 @@ mod tests {
     /// TD-H3 firmware that rests with P2.7 low and the other rows high: 1 and 7 together short them.
     #[test]
     fn rows_that_fight_are_noted() {
-        for (key, fights) in [((1, 2), false), ((5, 2), true)] {
+        for (second, fights) in [("4", false), ("7", true)] {
             let mut b = Board::new(&[0x80, 0xFE], Vec::new(), vec![0xFF; 8192]);
             (b.latch[0], b.latch[2]) = (0x0F, 0x40);
             (b.tris[0], b.tris[2]) = (0xFF, 0xC6);
-            b.keys.extend([(0, 2), key]);
+            b.keys.extend([key("1").unwrap(), key(second).unwrap()]);
             b.update_pins();
             assert_eq!(b.notes.iter().any(|n| n.contains("held low")), fights);
         }
