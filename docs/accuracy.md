@@ -119,9 +119,20 @@ unknown. A second probe image then filled the screen with four other loops, eigh
 | short, clearing the flag | 43.73 | 43.73 | 37.58 |
 | short, looking for collisions | 43.01 to 43.09 | 43.03 to 43.10 | 36.21 |
 
-**Don't use tidemu to show that a firmware sends no byte too early.** The chip refuses a byte that's written while another is on
-its way, and says so in WCOL. The radio did that when the probe wrote two in a row. In tidemu the screen gets both and WCOL
-stays 0. Also, SPSR says "sent" here whenever no byte is on its way, even right after a reset, when the manual gives 0.
+**SPI write collisions.** On the TD-H3, two consecutive `MOV SPDR,#0` instructions gave `SPSR = C0` after the transfer
+(SPISIF and WCOL). The same probe now gives C0 here too. Its checking loop then filled 1,000 rectangles without a
+collision or a timeout, on the radio and here. The short loop writes sooner and leaves out the check.
+
+As [S17] §§21.4.4 and 21.5.1 describe, a second write before the first bit replaces the pending byte. Once the first bit
+starts, the chip discards the second write, sets WCOL and finishes the original transfer on time. tidemu reports the
+collision as a note, so `expect-no-notes` catches it even if the firmware ignores WCOL. Both flags start at zero.
+Reading SPSR and then reading or writing SPDR clears the flags seen in SPSR. We assume any flag that arrived between
+those accesses survives.
+
+Only Fsys/4 was timed. The model takes the other clock dividers from [S17] §21.4.1. It samples D/C at the write,
+starts the first bit one system clock after the selected edge and delivers the byte after eight bus clocks.
+The exact boundary for a collision hasn't been measured. The model covers polled master transfers to the screen.
+It omits SPI interrupts, slave operation and the individual pin waveforms.
 
 Pins, noise and the chip's serial number differ from the radio's. After a reset the radio's pins read what the board puts on
 them, and tidemu's undriven pins read 1, except the keypad's rows while none of them is driven. Its serial number is all 0.
