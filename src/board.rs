@@ -12,6 +12,8 @@ use crate::mdu::Mdu;
 use crate::tx_safety::TxSample;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod spi;
+
 pub use crate::cpu::FSYS;
 pub const XRAM_SIZE: usize = 4096;
 /// tidemu-only marker in undecoded XDATA that lets firmware notice it's being emulated: reads "H3EM", writes are ignored. On silicon this range
@@ -112,22 +114,6 @@ const RESET_XSFR: [(u16, u8); 22] = [
 ];
 
 pub const XS_BOOTCON: u16 = 0xF691;
-/// Clocks of a byte on the SPI bus: 8 bits at Fsys/4, the fastest of [S17]'s SPI clocks and the one every known firmware
-/// sets. Slower ones aren't modelled.
-const SPI_CLOCKS: u64 = 32;
-/// The bus clock: a byte waits for its next edge.
-const SPI_EDGE: u64 = 4;
-/// Clocks from the last bit until SPSR shows that the byte is sent.
-///
-/// This and [`SPI_EDGE`] are inferred from one screen fill on a TD-H3, which took 133.0 clocks a pixel. Its loop asks for
-/// SPSR every 12 clocks, so a fixed transfer time would give 127 or 139. The average of the two needs a time that changes
-/// from byte to byte. Waiting for a clock edge does that, and then only 35 to 38 clocks in all fit. Four other fills,
-/// timed afterwards, agree within 0.1 %. How those clocks divide inside the chip is unknown.
-///
-/// Two things the chip does are missing. It refuses a byte written while another is on its way and sets WCOL ([S17]
-/// §21.5.1); here the LCD gets both. And SPISIF starts at 0 and is cleared by reading SPSR and then using SPDR; here SPSR
-/// says "sent" whenever no byte is on its way, even after a reset. So a firmware that sends too early looks fine.
-const SPI_FLAG: u64 = 3;
 pub const SOFTWARE_RESET: &str = "software reset (WDCON.SWRST)";
 /// Instructions after `TA = 0x55` during which a protected write is accepted.
 pub const TA_WINDOW: u64 = 3;
@@ -192,6 +178,29 @@ impl Uart {
     fn new(name: &'static str) -> Self {
         Uart { tx: Vec::new(), rx: VecDeque::new(), tx_busy_until: 0, rx_next: 0, sbuf_in: 0, log_name: name, echo: false, rx_wait_for: None, overrun: false, lost: 0 }
     }
+}
+
+/// Switching point as a fraction of supply. One TD-H3 registered all 380 presses
+/// in a probe that left about 18 µs for recovery. Half supply fits that result,
+/// but the precise voltage and timing have not been measured (docs/accuracy.md).
+const KEY_HIGH: f64 = 0.5;
+
+/// A TD-H3 column has 100 pF more at the CPU's pin than a row has (C2, C7, C225 [S1 sheet 2]), as a part of a line's 1 nF.
+const KEY_COLUMN_EXTRA: f64 = 0.1;
+
+/// Only changes on matrix pins can change a charging group. In particular,
+/// toggling a serial clock must not reconnect the keypad.
+#[derive(Default, PartialEq, Eq)]
+struct KeyPins {
+    outputs: [u8; 6],
+    high: [u8; 6],
+    pull_up: [u8; 6],
+}
+
+#[derive(Clone, Copy)]
+struct KeyLine {
+    voltage: f64, // fraction of supply
+    rate: f64,    // 1 / (R C) per second, zero while driven or floating
 }
 
 /// Logical row index meaning "wired straight to ground" (keys the scan finds with no row driven).
@@ -283,6 +292,13 @@ pub struct Board {
     pub latch: [u8; 6],
     pub tris: [u8; 6],
     pins_in: [u8; 6],
+    /// Lines on a board with capacitors, indexed by row, ground, then column.
+    key_lines: Vec<KeyLine>,
+    key_mask: [u8; 6],
+    key_from: Option<(KeyPins, BTreeSet<(usize, usize)>)>,
+    key_t: u64,
+    key_samples: u64,
+    key_high: f64,
     pub tsys: u64,
     /// CPU speed: at 2 an instruction takes the clocks in `clocks.rs`, at 3 half as many again. (The name is from when the
     /// CPU counted cycles of two clocks.) Fractions of a clock carry over in `tsys_frac`.
@@ -307,10 +323,7 @@ pub struct Board {
     /// Battery conversions started in these windows (s) never finish (`adc-dead`).
     pub adc_dead: Vec<(f64, f64)>,
     pub adc_values: BTreeMap<u8, u16>,
-    // SPI
-    /// SPDR was written by the instruction that is running.
-    spi_starting: bool,
-    spi_done_at: u64,
+    spi: spi::Spi,
     // Flash IAP
     pub flash_log: Vec<String>,
     // Devices
@@ -405,6 +418,15 @@ impl Board {
             latch: [0xFF; 6],
             tris: [0; 6],
             pins_in: [0xFF; 6],
+            key_lines: Vec::new(),
+            key_mask: cfg.rows.iter().chain(cfg.cols).fold([0; 6], |mut mask, &(p, b)| {
+                mask[p] |= 1 << b;
+                mask
+            }),
+            key_from: None,
+            key_t: 0,
+            key_samples: 0,
+            key_high: KEY_HIGH,
             tsys: 0,
             tsys_per_cycle: 2.0,
             tsys_frac: 0.0,
@@ -421,8 +443,7 @@ impl Board {
             adc_done_at: None,
             adc_dead: Vec::new(),
             adc_values,
-            spi_starting: false,
-            spi_done_at: 0,
+            spi: spi::Spi::default(),
             flash_log: Vec::new(),
             lcd: Lcd::new(),
             font: FontRom::new(font),
@@ -581,8 +602,11 @@ impl Board {
                 v.push(("bk4819-squelch-thresholds", f64::NAN, sq));
             }
         }
-        if self.pin_use_sampled_any(self.cfg.cols) {
+        if self.key_samples > 0 || self.pin_use_sampled_any(self.cfg.cols) {
             v.push(("keypad-column-pullups", f64::NAN, 1));
+        }
+        if self.key_samples > 0 {
+            v.push(("keypad-input-threshold", f64::NAN, self.key_samples));
         }
         if self.wdt_max_gap > 0 {
             v.push(("wdt-period", f64::NAN, self.wdt_max_gap * 100 / self.wdt_period()));
@@ -617,8 +641,7 @@ impl Board {
         self.adc_starting = None;
         self.adc_done_at = None;
         // Nothing that was under way carries over: a byte on the SPI bus, or part of a timer count.
-        self.spi_starting = false;
-        self.spi_done_at = 0;
+        self.spi = spi::Spi::default();
         self.t_pre = [0; 2];
         self.ta_state = 0;
         self.lcd.reset();
@@ -866,16 +889,38 @@ impl Board {
         }
     }
 
+    /// Set the fraction of the supply at which a keypad line reads high.
+    /// The default is inferred. Try 0.7 for the datasheet's guaranteed high.
+    pub fn set_key_high(&mut self, fraction: f64) -> Result<(), String> {
+        if self.cfg.key_rc.is_none() {
+            return Err(format!("key-high needs a keypad timing model, which {} lacks", self.cfg.name));
+        }
+        if !(fraction > 0.0 && fraction < 1.0) {
+            return Err("key-high must be a fraction greater than 0 and less than 1".into());
+        }
+        self.key_high = fraction;
+        Ok(())
+    }
+
     /// Resolve the key matrix: each pressed key joins its row and column line; a group is low
     /// if any member is driven low (or is ground). `keys` hold logical (TD-H3) positions.
     fn keypad(&mut self) {
-        if self.cfg.rows_idle_low && self.cfg.rows.iter().all(|&(p, b)| self.drive(p, b).is_none()) {
-            for &(p, b) in self.cfg.rows {
-                self.set_in(p, b, false);
-            }
-        }
-        if self.keys.is_empty() {
+        if self.keys.is_empty() && self.cfg.key_rc.is_none() {
             return;
+        }
+        let mut pins = KeyPins::default();
+        if self.cfg.key_rc.is_some() {
+            self.charge_lines();
+            for (p, &mask) in self.key_mask.iter().enumerate() {
+                pins.outputs[p] = self.tris[p] & mask;
+                pins.high[p] = self.latch[p] & pins.outputs[p];
+                // PxUP, CMS80F261x manual [S17 §7.1]. Changes call update_pins() at the write.
+                pins.pull_up[p] = self.xsfr[16 * p + 10] & mask;
+            }
+            if self.key_from.as_ref().is_some_and(|(old, keys)| *old == pins && *keys == self.keys) {
+                self.set_lines();
+                return;
+            }
         }
         let (rows, cols) = (self.cfg.rows, self.cfg.cols);
         let gnd = rows.len();
@@ -915,10 +960,86 @@ impl Board {
                 low[g] = true;
             }
         }
+        if let Some(rc) = self.cfg.key_rc {
+            for n in 0..n_nodes {
+                parent[n] = find(&mut parent, n);
+            }
+            self.join_lines(&parent, &pins, &low, rc);
+            self.key_from = Some((pins, self.keys.clone()));
+            self.set_lines();
+            return;
+        }
         for n in 0..n_nodes {
             let g = find(&mut parent, n);
             if let (true, Some((p, b))) = (low[g], pin_of(n)) {
                 self.set_in(p, b, false);
+            }
+        }
+    }
+
+    /// Integrate the *old* circuit up to this port write, switch change or read.
+    /// This also covers pulses between reads and a switch opening mid-rise.
+    fn charge_lines(&mut self) {
+        let dt = (self.tsys - self.key_t) as f64 / FSYS as f64;
+        self.key_t = self.tsys;
+        if dt > 0.0 {
+            for line in &mut self.key_lines {
+                if line.rate > 0.0 && line.voltage < 1.0 {
+                    line.voltage = 1.0 - (1.0 - line.voltage) * (-dt * line.rate).exp();
+                }
+            }
+        }
+    }
+
+    fn set_lines(&mut self) {
+        let c = self.cfg;
+        for (i, &(p, b)) in c.rows.iter().chain(c.cols).enumerate() {
+            let n = if i < c.rows.len() { i } else { i + 1 }; // ground sits between them
+            self.set_in(p, b, self.key_lines[n].voltage >= self.key_high);
+        }
+    }
+
+    /// A driven group settles at once (100 Ω in series). Otherwise conserve charge
+    /// when joining lines, then charge their parallel capacitors through all pull-ups.
+    fn join_lines(&mut self, group: &[usize], pins: &KeyPins, low: &[bool], rc: f64) {
+        let gnd = self.cfg.rows.len();
+        if self.key_lines.is_empty() {
+            self.key_lines = (0..group.len()).map(|n| KeyLine {
+                voltage: if n > gnd { 1.0 } else { 0.0 },
+                rate: 0.0,
+            }).collect();
+        }
+        for g in 0..group.len() {
+            if group[g] != g {
+                continue;
+            }
+            let lines = (0..group.len()).filter(|&n| group[n] == g && n != gnd);
+            let (mut high, mut cap, mut charge, mut pull) = (false, 0.0, 0.0, 0.0);
+            for n in lines.clone() {
+                let (p, b) = if n < gnd { self.cfg.rows[n] } else { self.cfg.cols[n - gnd - 1] };
+                high |= pins.high[p] & (1 << b) != 0;
+                // Units of 1 nF and 1/(10 kΩ) [S1, sheet 2]. The CPU adds a
+                // typical 32 kΩ [S16 p. 35] only when PxUP enables it.
+                let c = if n > gnd { 1.0 + KEY_COLUMN_EXTRA } else { 1.0 };
+                cap += c;
+                charge += c * self.key_lines[n].voltage;
+                if n > gnd {
+                    pull += 1.0;
+                }
+                if pins.pull_up[p] & (1 << b) != 0 {
+                    pull += 10.0 / 32.0;
+                }
+            }
+            if low[g] && high {
+                self.note("a pressed key joins a key row driven high to a line held low".into());
+            }
+            let state = if low[g] || high {
+                KeyLine { voltage: if low[g] { 0.0 } else { 1.0 }, rate: 0.0 }
+            } else {
+                KeyLine { voltage: charge / cap, rate: pull / (rc * cap) }
+            };
+            for n in lines {
+                self.key_lines[n] = state;
             }
         }
     }
@@ -932,6 +1053,7 @@ impl Board {
         self.tsys_frac = x - dt as f64;
         self.tsys += dt;
         self.start_units();
+        self.spi_tick();
         self.timer(0, dt);
         self.timer(1, dt);
         self.wdt(dt);
@@ -948,9 +1070,6 @@ impl Board {
         self.mdu.instruction_done(self.tsys);
         if let Some(clocks) = self.adc_starting.take() {
             self.adc_done_at = Some(self.tsys + clocks);
-        }
-        if std::mem::take(&mut self.spi_starting) {
-            self.spi_done_at = self.tsys.next_multiple_of(SPI_EDGE) + SPI_CLOCKS + SPI_FLAG;
         }
     }
 
@@ -1233,6 +1352,9 @@ impl Bus for Board {
             // Output pins read back their latch; inputs read the line.
             // Pin-use report: only bit instructions (JB/JNB/JBC, MOV C,bit, ANL/ORL C,[/]bit) say
             // which pin is read; byte reads are ignored.
+            // Count a whole-port read as one keypad sample when it includes an
+            // input on the matrix. Firmware may mask the byte after reading it.
+            let mut inputs = !self.tris[p];
             let op = self.code(self.pc);
             if matches!(op, 0x10 | 0x20 | 0x30 | 0xA2 | 0x82 | 0x72 | 0xB0 | 0xA0) {
                 let bit = self.code(self.pc.wrapping_add(1));
@@ -1245,8 +1367,12 @@ impl Bus for Board {
                             }));
                         }
                     }
-                    self.pin_use.sampled[p] |= !self.tris[p] & (1 << (bit & 7));
+                    inputs &= 1 << (bit & 7);
+                    self.pin_use.sampled[p] |= inputs;
                 }
+            }
+            if self.cfg.key_rc.is_some() && inputs & self.key_mask[p] != 0 {
+                self.key_samples += 1;
             }
             return (self.latch[p] & self.tris[p]) | (self.pins_in[p] & !self.tris[p]);
         }
@@ -1256,9 +1382,8 @@ impl Bus for Board {
         match a {
             SBUF0 => return self.uart0.sbuf_in,
             SBUF1 => return self.uart1.sbuf_in,
-            SPSR => {
-                return if !self.spi_starting && self.tsys >= self.spi_done_at { self.s(SPSR) | 0x80 } else { self.s(SPSR) & 0x7F };
-            }
+            SPSR => return self.spi_status(),
+            SPDR => self.spi_access(),
             _ => {}
         }
         if !KNOWN_SFR.contains(&a) {
@@ -1371,15 +1496,8 @@ impl Bus for Board {
                 }
                 return;
             }
-            SPDR => {
-                let dc = self.lv(self.cfg.lcd_dc);
-                if self.s(SPCR) & 0x40 == 0 {
-                    self.note("SPDR write with SPI disabled".into());
-                }
-                self.lcd.byte(dc, v);
-                self.spi_starting = true;
-                *self.s_mut(SPSR) &= 0x7F;
-            }
+            SPSR => return self.spi_set_status(v),
+            SPDR => return self.spi_write(v),
             MCTRL => {
                 self.mctrl(v);
                 return;
@@ -1686,22 +1804,203 @@ mod tests {
         assert_eq!(b.xread(EMU_MARKER_ADDR), b'H');
         assert!(b.xram_oob.is_empty());
     }
-    /// Two states measured on a TD-H3. Released rows read low with nothing pressed, and also with the light key, 1 and 3,
-    /// so they can't show that chord. The columns can: it pulls down PTT-A's (P2.3) and the light key's own (P2.5), and
-    /// leaves P2.4 alone.
-    #[test]
-    fn released_rows_read_low() {
-        let (p0, p2) = (0x80, 0xA0);
+    fn key_board() -> Board {
         let mut b = Board::new(&[0x80, 0xFE], Vec::new(), vec![0xFF; 8192]);
-        b.tris[0] &= 0xF0;
-        b.tris[2] &= 0x07;
-        b.update_pins();
-        assert_eq!((b.sfr_read(p0, false) & 0x0F, b.sfr_read(p2, false) & 0xF8), (0, 0x38));
-        for key in [(ROW_GND, 2), (1, 2), (1, 0)] {
-            b.keys.insert(key);
+        b.sfr_write(P0, 0);
+        b.sfr_write(P2, 0);
+        b.sfr_write(P0TRIS, 0x0F);
+        b.sfr_write(P2TRIS, 0xC0);
+        b.sfr_write(P0TRIS, 0);
+        b.sfr_write(P2TRIS, 0);
+        b
+    }
+
+    fn switch(b: &mut Board, name: &str, down: bool) {
+        let pos = key(name).unwrap();
+        if down {
+            b.keys.insert(pos);
+        } else {
+            b.keys.remove(&pos);
         }
         b.update_pins();
-        assert_eq!((b.sfr_read(p0, false) & 0x0F, b.sfr_read(p2, false) & 0xF8), (0, 0x10));
+    }
+
+    #[test]
+    fn keypad_reads_include_whole_ports_but_exclude_latches_and_other_bits() {
+        let mut b = Board::new(&[0x20, 0xA2, 0], Vec::new(), Vec::new()); // JB P2.2, +0
+        b.sfr_read(P2, false);
+        b.sfr_read(P2, true);
+        assert_eq!(b.key_samples, 0);
+        b.pc = 2;
+        b.sfr_read(P2, false);
+        assert!(b.assumptions_relied().iter().any(|&(k, _, n)| k == "keypad-input-threshold" && n == 1));
+    }
+
+    /// States observed with all six rows released on one TD-H3. The digits share P0.1.
+    #[test]
+    fn keypad_released_rows_and_chords() {
+        for (digit, col) in [("1", 0x20), ("2", 0x10), ("3", 0x08)] {
+            let mut b = key_board();
+            assert_eq!(b.sfr_read(P0, false) & 0x0F, 0);
+            assert_eq!(b.sfr_read(P2, false) & 0xF8, 0x38);
+            switch(&mut b, digit, true);
+            b.tsys += 480_000; // 10 ms between samples in the probe
+            assert_eq!(b.sfr_read(P0, false) & 0x0F, 2);
+            switch(&mut b, "light", true);
+            assert_eq!(b.sfr_read(P0, false) & 0x0F, if digit == "1" { 0 } else { 2 });
+            switch(&mut b, "1", true);
+            assert_eq!(b.sfr_read(P0, false) & 0x0F, 0);
+            assert_eq!(b.sfr_read(P2, false) & 0xF8, 0x18 & !col);
+        }
+    }
+
+    #[test]
+    fn keypad_side_switches_and_ghosts() {
+        for (ptt, other, digit, col) in [("ptta", "pttb", "3", 8), ("pttb", "ptta", "2", 16)] {
+            let mut b = key_board();
+            switch(&mut b, ptt, true);
+            assert_eq!(b.sfr_read(P2, false) & 0x38, 0x38 ^ col);
+            switch(&mut b, other, true);
+            assert_eq!(b.sfr_read(P2, false) & 0x38, 0x20);
+            switch(&mut b, ptt, false);
+            b.tsys += 480_000;
+            assert_eq!(b.sfr_read(P2, false) & 0x38, 0x20 | col);
+
+            // Inference from the wiring. With both digits down the light key alone
+            // can keep the PTT's column low after the actual switch is released.
+            let mut b = key_board();
+            for name in [ptt, "light", "1", digit] {
+                switch(&mut b, name, true);
+            }
+            switch(&mut b, ptt, false);
+            b.tsys += 480_000;
+            assert_eq!(b.sfr_read(P2, false) & 0x38, 0x18 ^ col);
+            switch(&mut b, digit, false);
+            b.tsys += 48 * 18;
+            assert_eq!(b.sfr_read(P2, false) & 0x38, 0x18);
+        }
+    }
+
+    #[test]
+    fn keypad_charge_follows_switches_between_reads() {
+        let mut b = key_board();
+        // Two discharged 1 nF rows join one charged 1.1 nF column. Start
+        // at 1.1 / 3.1 of supply and cross half at 31 * ln(4/3.1) = 7.90 us.
+        switch(&mut b, "2", true);
+        switch(&mut b, "5", true);
+        b.tsys += 48 * 7;
+        assert_eq!(b.sfr_read(P2, false) & 0x10, 0);
+        b.tsys += 48;
+        assert_eq!(b.sfr_read(P2, false) & 0x10, 0x10);
+
+        // The row is grounded briefly, then released. Neither edge is read.
+        b.sfr_write(P0TRIS, 2);
+        b.tsys += 480;
+        b.sfr_write(P0TRIS, 0);
+        b.tsys += 48 * 10;
+        switch(&mut b, "5", false); // 10 us at 31 us, then only the 21 us load
+        b.tsys += 48 * 7;
+        assert_eq!(b.sfr_read(P2, false) & 0x10, 0);
+        b.tsys += 48;
+        assert_eq!(b.sfr_read(P2, false) & 0x10, 0x10);
+        assert_eq!(b.sfr_read(P0, false) & 3, 2); // the detached row stayed below half
+    }
+
+    #[test]
+    fn keypad_pullup_starts_at_the_register_write() {
+        let mut b = key_board();
+        b.tsys += 480_000;
+        b.xwrite(0xF00A, 2); // P0UP, 32 kΩ into 1 nF
+        b.xwrite(0xF02A, 0x80); // P2UP
+        b.tsys += 48 * 18;
+        assert_eq!(b.sfr_read(P0, false) & 0x0F, 0); // probe sample
+        assert_eq!(b.sfr_read(P2, false) & 0xC0, 0);
+        b.xwrite(0xF02A, 0);
+        b.tsys += 48 * 6;
+        assert_eq!(b.sfr_read(P0, false) & 0x0F, 2); // predicted crossing at 22.18 us
+        assert_eq!(b.sfr_read(P2, false) & 0xC0, 0);
+    }
+
+    #[test]
+    fn keypad_threshold_compares_the_two_scan_delays() {
+        for (threshold, keys, high_at_18_us) in [
+            (0.5, &["2"][..], true),
+            (0.7, &["2"][..], false),
+            (0.7, &["up", "down", "2", "5", "8", "0"][..], false),
+        ] {
+            let mut b = key_board();
+            b.set_key_high(threshold).unwrap();
+            for k in keys {
+                switch(&mut b, k, true);
+            }
+            b.sfr_write(P0TRIS, 0x0F);
+            b.sfr_write(P2TRIS, 0xC0);
+            b.sfr_write(P0TRIS, 0);
+            b.sfr_write(P2TRIS, 0);
+            b.tsys += 48 * 18;
+            assert_eq!(b.sfr_read(P2, false) & 0x10 != 0, high_at_18_us);
+            b.tsys += 48 * 96;
+            assert_eq!(b.sfr_read(P2, false) & 0x10, 0x10);
+            switch(&mut b, "pttb", true);
+            b.tsys += 48 * 114;
+            assert_eq!(b.sfr_read(P2, false) & 0x10, 0); // held beyond either delay
+        }
+    }
+
+    #[test]
+    fn keypad_threshold_rejects_invalid_values_and_boards_without_capacitors() {
+        let mut b = key_board();
+        for x in [0.0, 1.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(b.set_key_high(x).is_err());
+        }
+        let mut h8 = Board::with_config(&[0], Vec::new(), Vec::new(), &crate::boards::TD_H8B);
+        assert!(h8.set_key_high(0.7).is_err());
+    }
+
+    /// Times to half the supply are 0.693 R C, with 1 nF for each line joined to the column and 100 pF at the pin. One key
+    /// has to recover within 18 us, as on a radio.
+    #[test]
+    fn a_column_takes_time_to_recover() {
+        let (p0, p2) = (0x80, 0xA0);
+        let at = |b: &mut Board, us: f64| {
+            b.tsys = 1_000_000 + (us * 48.0) as u64;
+            b.sfr_read(p2, false) & 0x38
+        };
+        // Keys 2; 2 and 5; and all six keys of P2.4's column.
+        for (rows, us) in [(vec![1], 14.6), (vec![1, 0], 21.5), (vec![0, 1, 2, 3, 4, 5], 49.2)] {
+            let mut b = Board::new(&[0x80, 0xFE], Vec::new(), vec![0xFF; 8192]);
+            for r in &rows {
+                b.keys.insert((*r, 1));
+            }
+            b.latch[0] &= 0xF0;
+            b.latch[2] &= 0x3F;
+            b.tris[0] |= 0x0F; // all rows low
+            b.tris[2] |= 0xC0;
+            b.tsys = 990_000;
+            b.update_pins();
+            assert_eq!(b.sfr_read(p2, false) & 0x38, 0x28);
+            b.tsys = 1_000_000; // held low for 208 us, with no look in between
+            b.sfr_write(0x9A, 0xF0); // let go
+            b.sfr_write(0xA2, 0x06);
+            assert_eq!(at(&mut b, us - 0.5), 0x28, "{rows:?}");
+            assert_eq!(at(&mut b, us + 0.5), 0x38, "{rows:?}");
+            // The rows the keys join to the column rise with it. The others stay low.
+            let want = rows.iter().map(|&r| b.cfg.rows[r]).filter(|r| r.0 == 0).fold(0, |m, r| m | 1 << r.1);
+            assert_eq!(b.sfr_read(p0, false) & 0x0F, want);
+        }
+    }
+
+    /// TD-H3 firmware that rests with P2.7 low and the other rows high: 1 and 7 together short them.
+    #[test]
+    fn rows_that_fight_are_noted() {
+        for (second, fights) in [("4", false), ("7", true)] {
+            let mut b = Board::new(&[0x80, 0xFE], Vec::new(), vec![0xFF; 8192]);
+            (b.latch[0], b.latch[2]) = (0x0F, 0x40);
+            (b.tris[0], b.tris[2]) = (0xFF, 0xC6);
+            b.keys.extend([key("1").unwrap(), key(second).unwrap()]);
+            b.update_pins();
+            assert_eq!(b.notes.iter().any(|n| n.contains("held low")), fights);
+        }
     }
 
     #[test]
@@ -1715,7 +2014,7 @@ mod tests {
         assert!(part > 0, "part of a count");
         assert_eq!(m.board.sfr_read(SPSR, false) & 0x80, 0, "sending");
         m.do_reset("test");
-        assert_eq!(m.board.sfr_read(SPSR, false) & 0x80, 0x80);
+        assert_eq!(m.board.sfr_read(SPSR, false), 0, "reset creates no completion flag");
         m.board.sfr_write(TCON, 0x10);
         // The first count comes 12 clocks after the reset, not sooner.
         let end = m.board.tsys + 12;
@@ -1725,6 +2024,8 @@ mod tests {
         }
         m.board.tick(2);
         assert_eq!(m.board.sfr_read(TL0, false), 1);
+        m.board.tick(40);
+        assert_eq!(m.board.sfr_read(SPSR, false), 0, "the aborted byte stays aborted");
     }
 
     /// The case that was tried on a radio is the read through R0 with page 0.

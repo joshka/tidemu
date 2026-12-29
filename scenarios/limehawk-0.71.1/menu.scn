@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# After a single MENU press the first row of RECEIVE is SQUELCH.
+# This exercises the TD-H3 column recovery between keypad scans.
+app     ${DOWNLOADS}/td-h3-fw-0.71.1.bin
+eeprom  blank
+adc     8=3700
+seconds 6.1
+key     4 menu 0.2
+expect-screen 6 2d008feb71e9a1a7
+# The acknowledgment tone briefly sets the BK4819 TX bit with both RF paths off.
+expect-no-pin 2.5-6.1 VHF-TX-EN 0
+expect-no-pin 2.5-6.1 UHF-TX-EN 0
+expect-pwm 4.35 1 0
+expect-no-tx 4.5

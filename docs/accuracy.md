@@ -119,15 +119,58 @@ unknown. A second probe image then filled the screen with four other loops, eigh
 | short, clearing the flag | 43.73 | 43.73 | 37.58 |
 | short, looking for collisions | 43.01 to 43.09 | 43.03 to 43.10 | 36.21 |
 
-**Don't use tidemu to show that a firmware sends no byte too early.** The chip refuses a byte that's written while another is on
-its way, and says so in WCOL. The radio did that when the probe wrote two in a row. In tidemu the screen gets both and WCOL
-stays 0. Also, SPSR says "sent" here whenever no byte is on its way, even right after a reset, when the manual gives 0.
+**SPI write collisions.** On the TD-H3, two consecutive `MOV SPDR,#0` instructions gave `SPSR = C0` after the transfer
+(SPISIF and WCOL). The same probe now gives C0 here too. Its checking loop then filled 1,000 rectangles without a
+collision or a timeout, on the radio and here. The short loop writes sooner and leaves out the check.
 
-Pins, noise and the chip's serial number differ from the radio's. After a reset the radio's pins read what the board puts on
-them, and tidemu's undriven pins read 1, except the keypad's rows while none of them is driven. Its serial number is all 0.
+As [S17] §§21.4.4 and 21.5.1 describe, a second write before the first bit replaces the pending byte. Once the first bit
+starts, the chip discards the second write, sets WCOL and finishes the original transfer on time. tidemu reports the
+collision as a note, so `expect-no-notes` catches it even if the firmware ignores WCOL. Both flags start at zero.
+Reading SPSR and then reading or writing SPDR clears the flags seen in SPSR. We assume any flag that arrived between
+those accesses survives.
 
-On the radio those rows read low too with nothing pressed, with the CPU's pull-ups on or off. Holding `1`, `2` or `3`
-made its row read high, unless a side key held that key's column down. tidemu still reads the row low then.
+Only Fsys/4 was timed. The model takes the other clock dividers from [S17] §21.4.1. It samples D/C at the write,
+starts the first bit one system clock after the selected edge and delivers the byte after eight bus clocks.
+The exact boundary for a collision hasn't been measured. The model covers polled master transfers to the screen.
+It omits SPI interrupts, slave operation and the individual pin waveforms.
+
+Pins, noise and the chip's serial number differ from the radio's. Most undriven pins in tidemu read 1. The keypad
+below is an exception. The chip's serial number reads as all 0.
+
+## TD-H3 keypad
+
+**Observed on one radio.** A probe drove all six rows low and released them. With no key pressed the rows
+read low and the columns high, even after enabling the CPU's pull-ups for about 18 µs. Holding `1`, `2` or
+`3` lifted their shared row, unless a side key grounded the same column. Flashlight held with `1` and `3`
+pulled down both its own column and PTT-A's. Using `2` in place of `3` pulled down PTT-B's instead.
+A different probe recognized 20 individual presses of each of the 19 keys. It allowed about 18 µs for a
+column to rise before testing the side keys. Neither probe measured a voltage.
+
+**Circuit model.** Each pressed key connects a row to a column. A side key grounds its column. A driven
+group settles immediately in the model. When switches join floating lines, they share charge in proportion
+to their capacitances. Each line has 1 nF and each column another 100 pF and a 10 kΩ pull-up
+([S1, sheet 2](sources.md)). Enabling a CPU pull-up with P0UP or P2UP adds a typical 32 kΩ in parallel
+([S16, p. 35 and S17, §7.1](sources.md)). With no pull-up an isolated row keeps its last voltage.
+The H8 models still settle immediately and read undriven rows high.
+
+**Inferred timing.** A column grounded through one pressed key rises with a time constant of
+10 kΩ × 2.1 nF = 21 µs. The default switching point of half the supply gives 14.6 µs to read high.
+The datasheet guarantees a high at 0.7 of the supply, which would take 25.3 µs. The actual switching point,
+component tolerances, leakage and recovery with several keys held are unknown. Contact bounce is left to
+the input script.
+
+To try the two switching points on the same firmware, use the local limehawk image from
+[Try it](../README.md#try-it). Run from the repository root after building tidemu.
+
+```sh
+export TIDEMU_DOWNLOADS="$PWD/downloads"
+target/release/tidemu --scenario scenarios/limehawk-0.71.1/menu.scn
+target/release/tidemu --scenario scenarios/limehawk-0.71.1/menu.scn --key-high 0.7
+```
+
+The first run opens the receive menu. The second intentionally fails its screen check because
+the firmware stays on the main screen. This tests how sensitive that scan is to an assumed input
+level. It cannot predict whether another radio will miss a press.
 
 ## FM broadcast on the TD-H3
 
