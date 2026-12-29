@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Same station and keys as fm.scn. Stock drives the ones in writes. If released
+# SDA stays low it can tune, but it sees zero signal and scans past the station.
+app     ${IMAGES}/td-h3/stock/240625.bin
+font    ${IMAGES}/td-h3/font-rom/fontchipdump.bin
+eeprom  blank
+seconds 14.2
+fm-sda-low
+fm-station 88.0:17
+key     6.0 menu 0.2
+key     7.0 8 0.2
+expect-fm      9.0 88.9 audible
+expect-audible 9.0 1
+key     10.0 3 2.0
+expect-rda     13.5-13.8 03 1E18       # 88.0 MHz
+expect-rda     13.8-14.1 03 1DD8       # 87.9 MHz, one step beyond
+expect-assumption-max fm-sda-readback 0

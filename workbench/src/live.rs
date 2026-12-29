@@ -748,7 +748,7 @@ pub fn conditions(app: &App, ui: Ui) -> El {
             SMALL,
             ui.dim,
         ))
-        .child(field(ui, "FM chip can be read", switch(ui, "FM chip can be read", app.fm_reads.get(), |s: &mut App| s.fm_reads.set(!s.fm_reads.get()))));
+        .child(field(ui, "FM data pull-up", switch(ui, "FM data pull-up", app.fm_pull_up.get(), |s: &mut App| s.fm_pull_up.set(!s.fm_pull_up.get()))));
 
     let power = col()
         .w_full()

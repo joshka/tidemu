@@ -13,6 +13,8 @@ use crate::tx_safety::TxSample;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod spi;
+#[cfg(test)]
+mod fm_line;
 
 pub use crate::cpu::FSYS;
 pub const XRAM_SIZE: usize = 4096;
@@ -352,8 +354,8 @@ pub struct Board {
     /// Reported, not failed: each is a hardware unknown that only a real radio can
     /// settle. Keys and texts: `ASSUMPTIONS`.
     pub assumptions: BTreeMap<&'static str, (f64, u64)>,
-    /// P3.6 (FM chip SDA) reads 0 as an input, as limehawk saw on a radio. Off by default: stock and NicFW
-    /// both depend on reading it, and nobody has checked whether they manage to.
+    /// TD-H3 only. Model released P3.6 as low on the shared FM/U4 wire. The default is pulled up.
+    /// Set before power-on. The MCU read low on a radio, but the voltage at the FM chip is unknown.
     pub fm_sda_low: bool,
     /// How long the BK4819's data line takes to read 1 once the chip lets it rise (s). A fall is instant.
     pub rf_sdio_rise_s: f64,
@@ -669,9 +671,11 @@ impl Board {
             None
         }
     }
-    /// Line level with a pull-up when nothing drives it.
+    /// MCU drive or passive line level. A device can still pull SDA low.
     fn level(&self, port: usize, bit: u8) -> bool {
-        self.drive(port, bit).unwrap_or(true)
+        self.drive(port, bit).unwrap_or_else(|| {
+            !(self.fm_sda_low && (port, bit) == (3, 6) && self.cfg.name == "td-h3")
+        })
     }
     fn lv(&self, p: Pin) -> bool {
         self.level(p.0, p.1)
@@ -749,7 +753,7 @@ impl Board {
             }
         }
 
-        // Inputs: start from the MCU's own levels (pull-ups), then let devices pull down.
+        // Inputs: start from the MCU drive or passive level, then let devices pull down.
         for p in 0..6 {
             let mut v = 0u8;
             for bit in 0..8 {
@@ -1346,9 +1350,6 @@ impl Bus for Board {
                 return self.latch[p];
             }
             self.update_pins();
-            if self.fm_sda_low && p == 3 && self.cfg.name == "td-h3" {
-                self.pins_in[3] &= !0x40;
-            }
             // Output pins read back their latch; inputs read the line.
             // Pin-use report: only bit instructions (JB/JNB/JBC, MOV C,bit, ANL/ORL C,[/]bit) say
             // which pin is read; byte reads are ignored.
@@ -1360,7 +1361,7 @@ impl Bus for Board {
                 let bit = self.code(self.pc.wrapping_add(1));
                 if bit & 0xF8 == a {
                     if self.cfg.name == "td-h3" && p == 3 && bit & 7 == 6 && self.tris[p] & 0x40 == 0 {
-                        self.assume("fm-sda-readback");
+                        self.assume(if self.fm_sda_low { "fm-sda-low" } else { "fm-sda-readback" });
                         if let Some(trace) = &self.i2c1.dev.diagnostic {
                             trace.event(self.tsys, "gpio_sample", || serde_json::json!({
                                 "port":3,"bit":6,"high":self.pins_in[p] & 0x40 != 0,"pc":self.pc
@@ -1617,7 +1618,13 @@ pub struct Machine {
 const SPIN: u32 = clocks(0x80).0;
 
 impl Machine {
-    pub fn new(board: Board) -> Self {
+    pub fn new(mut board: Board) -> Self {
+        // A new board can start at a nonzero scenario time. A CPU-only reset leaves the
+        // peripheral state intact and must propagate any actual pin edges.
+        if board.fm_sda_low && board.cfg.name == "td-h3" {
+            board.i2c1.set_initial_sda(false);
+            board.i2c2.set_initial_sda(false);
+        }
         let mut m = Machine { cpu: Cpu::new(), board, resets: Vec::new(), stalled: false, delay_until: None };
         m.power_on();
         m

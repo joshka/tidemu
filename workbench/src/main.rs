@@ -35,8 +35,8 @@ pub struct App {
     pub session: Option<Session>,
     pub trace: Rc<RefCell<Trace>>,
     pub settle: Rc<Cell<Settle>>,
-    /// Whether firmware can read the FM chip through P3.6.
-    pub fm_reads: Rc<Cell<bool>>,
+    /// Whether the shared FM/U4 data line rises when released.
+    pub fm_pull_up: Rc<Cell<bool>>,
     /// The lower table shows assumptions instead of register changes.
     pub assuming: bool,
     /// The assumption picked in that table.
@@ -64,7 +64,7 @@ impl App {
             session: None,
             trace: Default::default(),
             settle: Rc::new(Cell::new(Settle::Measured)),
-            fm_reads: Rc::new(Cell::new(true)),
+            fm_pull_up: Rc::new(Cell::new(true)),
             assuming: false,
             picked: None,
             injected: Default::default(),
@@ -95,16 +95,17 @@ impl App {
             }
             let mut board = Board::new(&app, self.font.clone(), self.eeprom.clone());
             board.bk.log_times = true;
+            board.fm_sda_low = !self.fm_pull_up.get();
             Ok(Session::new(Machine::new(board)))
         };
         match read() {
             Ok(mut session) => {
                 let trace = Rc::new(RefCell::new(Trace::default()));
-                let (record, settle, fm_reads, injected) = (trace.clone(), self.settle.clone(), self.fm_reads.clone(), self.injected.clone());
+                let (record, settle, fm_pull_up, injected) = (trace.clone(), self.settle.clone(), self.fm_pull_up.clone(), self.injected.clone());
                 session.add_hook(move |m| {
                     m.board.bk.log_times = true;
                     m.board.bk.settle = settle.get();
-                    m.board.fm_sda_low = !fm_reads.get();
+                    m.board.fm_sda_low = !fm_pull_up.get();
                     record.borrow_mut().sample(m, injected.get());
                 });
                 // The signal generator and battery belong to the bench, so they survive a new firmware.
@@ -220,7 +221,7 @@ impl App {
                 session.apply(Action::SetSignal(signal));
             }
             session.m.board.bk.settle = self.settle.get();
-            session.m.board.fm_sda_low = !self.fm_reads.get();
+            session.m.board.fm_sda_low = !self.fm_pull_up.get();
             self.trace.borrow_mut().sample(&mut session.m, self.injected.get());
         }
         self.draw_lcd();
@@ -595,6 +596,16 @@ mod tests {
         app.load(&image);
         assert_eq!(app.firmware, "td-h3-fw-0.71.1.bin", "{:?}", app.message);
         app
+    }
+
+    #[test]
+    fn the_fm_pull_up_setting_applies_before_the_first_instruction() {
+        let mut app = app();
+        let image = app.loaded.clone();
+        assert!(!app.session.as_ref().unwrap().m.board.fm_sda_low);
+        app.fm_pull_up.set(false);
+        app.load(&image);
+        assert!(app.session.as_ref().unwrap().m.board.fm_sda_low);
     }
 
     #[test]

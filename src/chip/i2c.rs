@@ -143,6 +143,11 @@ impl<D: I2cDevice> I2cBus<D> {
         }
     }
 
+    /// Seed the idle level before power-on. A low initial SDA isn't a falling edge (START).
+    pub(crate) fn set_initial_sda(&mut self, high: bool) {
+        self.sda = high;
+    }
+
     /// Our contribution to the wired-AND SDA line.
     pub fn sda_out(&self) -> bool {
         !self.pull
@@ -177,7 +182,7 @@ impl<D: I2cDevice> I2cBus<D> {
         }
     }
 
-    /// Feed the master's line levels before this device's open-drain SDA pull.
+    /// SDA includes the master, passive bias and other devices. Add this device's pull here.
     pub fn update(&mut self, scl: bool, sda_master: bool) {
         let sda = sda_master && !self.pull;
         let lim = self.limits;
@@ -321,7 +326,7 @@ impl<D: I2cDevice> I2cBus<D> {
     }
 }
 
-/// Stand-in for devices we don't model (RDA5807, U4): ACKs the listed addresses, reads 0.
+/// Stand-in for devices we don't model (U4): ACKs the listed addresses, reads 0.
 pub struct I2cStub {
     pub addrs: Vec<u8>,
     pub seen: BTreeMap<u8, u32>,

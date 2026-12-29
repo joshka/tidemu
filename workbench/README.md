@@ -33,8 +33,9 @@ firmware image, the current radio keeps running.
   too, with [the same keys as the terminal interface](../docs/interface.md#keys).
 - **Middle:** the last 60 seconds as a trace, and below it the radio chip's register changes, with repeated reads
   folded together. Point at the trace to read values at that moment, and click to hold it still.
-- **Right:** the signal at the antenna, how the radio chip behaves after a retune, whether the FM chip can be read,
-  battery and speed.
+- **Right:** the signal at the antenna, how the radio chip behaves after a retune, the
+  [FM data pull-up](../docs/accuracy.md#fm-broadcast-on-the-td-h3), battery and speed.
+  Turn the pull-up off to keep the wire low when released. Reload the image to start in that condition.
 
 **Assumptions**, beside Register Changes, lists the modelling choices this run relied on, least certain first.
 A crossed circle means sources disagree, an empty one that nobody has checked, a half one that it's documented, and a
