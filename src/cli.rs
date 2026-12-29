@@ -47,6 +47,7 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]\n       tidemu --sc
   --noise-floor DBM      RSSI with no signal (default -125)
   --settle-us N          simple step instead of the measured ~20 ms climb: REG_67 reads the floor for N µs after a REG_38/39 write
   --fm-sda-low           P3.6 reads 0 as an input, as limehawk saw on a radio (no RDA5807 reads)
+  --key-high X           TD-H3 keypad input threshold as a fraction of supply (default 0.5, try 0.7)
   --sdio-rise-us N       how long the BK4819's data line takes to read 1 (TD-H3 default 0.55, from a radio; 0 = at once)
   --jitter DB            ±DB RSSI jitter hashed from frequency and sweep count (default 0)
   --skirt                REG_67 off-channel skirt keyed on REG_43 (default: the ±width box)
@@ -120,6 +121,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     if opt.contains_key("diagnostic-out") && ["scenario", "tui"].iter().any(|mode| opt.contains_key(*mode)) {
         return Err("--diagnostic-out requires a headless --app run".into());
     }
+    let key_high = opt.get("key-high").map(|v| v.parse::<f64>()
+        .map_err(|_| "--key-high needs a fraction of the supply")).transpose()?;
     if let Some(first) = opt.get("scenario").cloned() {
         // All .scn arguments (the first one is the --scenario value).
         let mut files = vec![first.clone()];
@@ -140,6 +143,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             if let Some(v) = opt.get("movx-ri-page") {
                 sc.movx_ri = crate::board::RiPage::parse(v).ok_or("--movx-ri-page: 0, dph or p2")?;
             }
+            sc.key_high = key_high.or(sc.key_high);
             sc.trace_bk = opt.contains_key("trace-bk");
             if let Some(v) = opt.get("settle-us") {
                 sc.settle_us = Some(parse_num(v)? as f64);
@@ -261,6 +265,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     }
     if let Some(v) = opt.get("noise-floor") {
         board.bk.noise_floor_dbm = v.parse().map_err(|_| "noise-floor: dBm")?;
+    }
+    if let Some(x) = key_high {
+        board.set_key_high(x)?;
     }
     board.fm_sda_low = opt.contains_key("fm-sda-low");
     if let Some(v) = opt.get("sdio-rise-us") {

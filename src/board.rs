@@ -312,6 +312,7 @@ pub struct Board {
     key_from: Option<(KeyPins, BTreeSet<(usize, usize)>)>,
     key_t: u64,
     key_samples: u64,
+    key_high: f64,
     pub tsys: u64,
     /// CPU speed: at 2 an instruction takes the clocks in `clocks.rs`, at 3 half as many again. (The name is from when the
     /// CPU counted cycles of two clocks.) Fractions of a clock carry over in `tsys_frac`.
@@ -442,6 +443,7 @@ impl Board {
             key_from: None,
             key_t: 0,
             key_samples: 0,
+            key_high: KEY_HIGH,
             tsys: 0,
             tsys_per_cycle: 2.0,
             tsys_frac: 0.0,
@@ -906,6 +908,19 @@ impl Board {
         }
     }
 
+    /// Set the fraction of the supply at which a keypad line reads high.
+    /// The default is inferred. Try 0.7 for the datasheet's guaranteed high.
+    pub fn set_key_high(&mut self, fraction: f64) -> Result<(), String> {
+        if self.cfg.key_rc.is_none() {
+            return Err(format!("key-high needs a keypad timing model, which {} lacks", self.cfg.name));
+        }
+        if !(fraction > 0.0 && fraction < 1.0) {
+            return Err("key-high must be a fraction greater than 0 and less than 1".into());
+        }
+        self.key_high = fraction;
+        Ok(())
+    }
+
     /// Resolve the key matrix: each pressed key joins its row and column line; a group is low
     /// if any member is driven low (or is ground). `keys` hold logical (TD-H3) positions.
     fn keypad(&mut self) {
@@ -999,7 +1014,7 @@ impl Board {
         let c = self.cfg;
         for (i, &(p, b)) in c.rows.iter().chain(c.cols).enumerate() {
             let n = if i < c.rows.len() { i } else { i + 1 }; // ground sits between them
-            self.set_in(p, b, self.key_lines[n].voltage >= KEY_HIGH);
+            self.set_in(p, b, self.key_lines[n].voltage >= self.key_high);
         }
     }
 
@@ -1933,6 +1948,42 @@ mod tests {
         b.tsys += 48 * 6;
         assert_eq!(b.sfr_read(P0, false) & 0x0F, 2); // predicted crossing at 22.18 us
         assert_eq!(b.sfr_read(P2, false) & 0xC0, 0);
+    }
+
+    #[test]
+    fn keypad_threshold_compares_the_two_scan_delays() {
+        for (threshold, keys, high_at_18_us) in [
+            (0.5, &["2"][..], true),
+            (0.7, &["2"][..], false),
+            (0.7, &["up", "down", "2", "5", "8", "0"][..], false),
+        ] {
+            let mut b = key_board();
+            b.set_key_high(threshold).unwrap();
+            for k in keys {
+                switch(&mut b, k, true);
+            }
+            b.sfr_write(P0TRIS, 0x0F);
+            b.sfr_write(P2TRIS, 0xC0);
+            b.sfr_write(P0TRIS, 0);
+            b.sfr_write(P2TRIS, 0);
+            b.tsys += 48 * 18;
+            assert_eq!(b.sfr_read(P2, false) & 0x10 != 0, high_at_18_us);
+            b.tsys += 48 * 96;
+            assert_eq!(b.sfr_read(P2, false) & 0x10, 0x10);
+            switch(&mut b, "pttb", true);
+            b.tsys += 48 * 114;
+            assert_eq!(b.sfr_read(P2, false) & 0x10, 0); // held beyond either delay
+        }
+    }
+
+    #[test]
+    fn keypad_threshold_rejects_invalid_values_and_boards_without_capacitors() {
+        let mut b = key_board();
+        for x in [0.0, 1.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(b.set_key_high(x).is_err());
+        }
+        let mut h8 = Board::with_config(&[0], Vec::new(), Vec::new(), &crate::boards::TD_H8B);
+        assert!(h8.set_key_high(0.7).is_err());
     }
 
     /// Times to half the supply are 0.693 R C, with 1 nF for each line joined to the column and 100 pF at the pin. One key

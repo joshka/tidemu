@@ -89,6 +89,7 @@ noise-floor -120                         # no-signal level, dBm (default -125)
 jitter    3                               # ±dB RSSI jitter, hashed from frequency and sweep count
 settle-us 1000                            # simple step in place of the measured climb: REG_67 reads the floor this long after a REG_38/39 write
 fm-sda-low                               # P3.6 reads 0 as an input (limehawk, on a radio)
+key-high 0.7                             # TD-H3 keypad threshold as a fraction of the supply (default 0.5)
 sdio-rise-us 1.9                         # how long the BK4819's data line takes to rise (TD-H3 default 0.55; 0 = at once)
 rssi-climb                                # the measured climb, now the default; overrides settle-us
 tone-ms   125                             # CTCSS/CDCSS detector response time (datasheet: 75, at most 125)
@@ -112,6 +113,10 @@ fm-station     88.0:40                    # RDA5807 broadcast station MHZ:RSSI (
 expect-rda     7-8 03 2058                # an RDA5807 register write (hex reg, hex value) in a window
 expect-fm      9.0 88.0 audible           # RDA5807 tuned MHz at a time, and audible|muted|off
 ```
+
+`key-high` takes a fraction greater than 0 and less than 1. It applies to TD-H3 boards only.
+`--key-high` on the command line overrides the scenario for the entire run, including power cycles.
+See [keypad timing](accuracy.md#td-h3-keypad) for a comparison.
 
 Pin names are listed in the `watched` table of each board in `src/boards.rs`. `--log-pins` prints them as they change.
 

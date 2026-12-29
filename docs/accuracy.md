@@ -148,6 +148,19 @@ The datasheet guarantees a high at 0.7 of the supply, which would take 25.3 µs.
 component tolerances, leakage and recovery with several keys held are unknown. Contact bounce is left to
 the input script.
 
+To try the two switching points on the same firmware, use the local limehawk image from
+[Try it](../README.md#try-it). Run from the repository root after building tidemu.
+
+```sh
+export TIDEMU_DOWNLOADS="$PWD/downloads"
+target/release/tidemu --scenario scenarios/limehawk-0.71.1/menu.scn
+target/release/tidemu --scenario scenarios/limehawk-0.71.1/menu.scn --key-high 0.7
+```
+
+The first run opens the receive menu. The second intentionally fails its screen check because
+the firmware stays on the main screen. This tests how sensitive that scan is to an assumed input
+level. It cannot predict whether another radio will miss a press.
+
 ## FM broadcast on the TD-H3
 
 On limehawk's radio, P3.6 always read 0 as an input, so nothing could be read from the FM chip. Stock and
