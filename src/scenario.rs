@@ -35,7 +35,7 @@
 //! expect-uart0-lost 1 999                   # bytes lost that way, at the end: MIN MAX
 //! uart1-overrun, expect-uart1-lost MIN MAX  # the same on UART1: lost when the ISR is held off
 //! expect-no-unknown-sfr                     # no unmodelled SFR accesses or notes (resets allowed)
-//! expect-no-writes bk|eeprom|apc            # none of: BK4819 writes, EEPROM writes, APC duty
+//! expect-no-writes bk|eeprom|apc            # no RF or EEPROM writes, or no nonzero APC duty, over the run
 //! expect-tx-safety [FROM] [hold MS]       # TX rules 4-6 (4: no REG_38/39 write in key-down, TX band = TX path) (hold: APC ≤ 1 for MS after the TX path goes low) over the run: one path at a time, APC only with one TX path,
 //!                                           # no RX path while transmitting, APC ≤ 1 step/ms (from FROM s, default 0)
 //! expect-no-tx [FROM]                       # no TX path enabled, APC 0, RF chip never in TX (TX rule 1)
@@ -696,6 +696,10 @@ impl Scenario {
             Ok(b)
         };
         let mut m = Machine::new(build(ee)?);
+        // Preserve evidence across battery removals, without carrying a
+        // frequency, key-down or ramp from one physical power-on to the next.
+        let mut prior_tx = Vec::new();
+        let mut prior_rf_writes = 0;
 
         // Timeline: key presses/releases and UART injections.
         let mut events: Vec<(f64, u8, usize)> = Vec::new(); // (t, kind 0=press 1=release 2=uart, index)
@@ -774,9 +778,11 @@ impl Scenario {
                     _ => {
                         // Battery out and back: a fresh board and CPU with the EEPROM array kept. A page still in
                         // its tWR cycle is lost (only `mem` carries over). Time, UART0/UART1 output, the BLE link, the EEPROM write log
-                        // and held keys continue; other logs (BK, audio, pins) restart.
-                        let old = &m.board;
+                        // and held keys continue. Save each TX timeline before resetting the board.
+                        let old = &mut m.board;
                         let mut b = build(old.eeprom.dev.mem.clone())?;
+                        prior_rf_writes += old.rf_writes();
+                        prior_tx.push((old.secs(), std::mem::take(&mut old.tx_log), std::mem::take(&mut old.bk.timed_writes)));
                         b.tsys = old.tsys;
                         b.uart1.tx = old.uart1.tx.clone();
                         b.eeprom.dev.writes = old.eeprom.dev.writes.clone();
@@ -871,6 +877,17 @@ impl Scenario {
         }
         m.board.audio.finish();
         let b = &m.board;
+        let tx_runs = || prior_tx.iter()
+            .map(|(end, tx, writes)| (*end, tx.as_slice(), writes.as_slice()))
+            .chain([(b.secs(), b.tx_log.as_slice(), b.bk.timed_writes.as_slice())]);
+        let violations = |from, hold| {
+            let mut issues = Vec::new();
+            for (_, tx, writes) in tx_runs().filter(|(end, _, _)| *end >= from) {
+                issues.extend(crate::tx_safety::tx_safety_violations(tx, from, hold));
+                issues.extend(crate::tx_safety::tx_freq_lock_violations(tx, writes, from));
+            }
+            issues
+        };
         let out_dir = PathBuf::from(std::env::var("TIDEMU_OUT").unwrap_or("/tmp/tidemu-out".into()));
         let dir = self.path.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let stem = format!("{dir}-{}", self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
@@ -1006,7 +1023,7 @@ impl Scenario {
                 }
                 Expect::NoWrites(what) => {
                     let (n, detail) = match what.as_str() {
-                        "bk" => (b.rf_writes(), "RF chip register writes".to_string()),
+                        "bk" => (prior_rf_writes + b.rf_writes(), "RF chip register writes".to_string()),
                         "eeprom" => (b.eeprom.dev.writes.len() as u64, format!("EEPROM bytes written{}", ee_spans(b.eeprom.dev.writes.keys().copied()))),
                         r if r.starts_with("eeprom:") => {
                             let lo = u16::from_str_radix(&r[7..11], 16).unwrap();
@@ -1014,27 +1031,29 @@ impl Scenario {
                             (b.eeprom.dev.writes.range(lo..=hi).count() as u64, format!("EEPROM bytes written in {lo:04X}-{hi:04X}"))
                         }
                         _ => {
-                            let duty = b.xs(0xF142) as u64 | (b.xs(0xF143) as u64) << 8;
-                            (duty, "APC (PWM1) duty at end".to_string())
+                            // Each write to either byte of PWM1 updates the TX timeline,
+                            // even when the very next instruction clears the duty.
+                            let peak = tx_runs().flat_map(|(_, tx, _)| tx).map(|s| s.apc).max().unwrap_or(0);
+                            (u64::from(peak), "peak APC (PWM1) duty".to_string())
                         }
                     };
                     res(&mut o, n == 0, format!("{detail} = {n}"));
                 }
                 Expect::TxSafety(from, hold) => {
-                    let mut v = crate::tx_safety::tx_safety_violations(&b.tx_log, *from, *hold);
-                    v.extend(crate::tx_safety::tx_freq_lock_violations(&b.tx_log, &b.bk.timed_writes, *from));
-                    let keyups = b.tx_log.iter().filter(|s| s.rf_tx).count();
-                    res(&mut o, v.is_empty(), format!("TX safety from {from}s ({} timeline samples, {keyups} with RF TX){}", b.tx_log.len(), if v.is_empty() { String::new() } else { format!(": {}", v.join("; ")) }));
+                    let v = violations(*from, *hold);
+                    let samples: usize = tx_runs().map(|(_, tx, _)| tx.len()).sum();
+                    let keyups = tx_runs().flat_map(|(_, tx, _)| tx).filter(|s| s.rf_tx).count();
+                    res(&mut o, v.is_empty(), format!("TX safety from {from}s ({samples} timeline samples, {keyups} with RF TX){}", if v.is_empty() { String::new() } else { format!(": {}", v.join("; ")) }));
                 }
                 Expect::TxUnsafe(from, hold, want) => {
-                    let mut v = crate::tx_safety::tx_safety_violations(&b.tx_log, *from, *hold);
-                    v.extend(crate::tx_safety::tx_freq_lock_violations(&b.tx_log, &b.bk.timed_writes, *from));
+                    let v = violations(*from, *hold);
                     let hit = v.iter().any(|x| want.as_ref().is_none_or(|w| x.contains(w.as_str())));
                     let what = want.as_ref().map(|w| format!(" containing {w:?}")).unwrap_or_default();
                     res(&mut o, hit, format!("TX safety violation{what} from {from}s (self-test){}", if v.is_empty() { ": none found".into() } else { format!(": {}", v.join("; ")) }));
                 }
                 Expect::NoTx(from) => {
-                    let a = crate::tx_safety::tx_activity(&b.tx_log, *from);
+                    let a = tx_runs().filter(|(end, _, _)| end >= from)
+                        .find_map(|(_, tx, _)| crate::tx_safety::tx_activity(tx, *from));
                     res(&mut o, a.is_none(), format!("no TX activity from {from}s{}", a.map(|a| format!(" (first: {a})")).unwrap_or_default()));
                 }
                 Expect::AssumptionMax(k, max) => {
@@ -1080,6 +1099,35 @@ impl Scenario {
 #[cfg(test)]
 mod tests {
     use super::with_hash;
+
+    #[test]
+    fn apc_pulse_is_visible_after_clearing_duty_and_cycling_power() {
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("tidemu-apc-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pulse.scn");
+        // A single write, immediately cleared. Stop the CPU at the second
+        // power-on so a second pulse cannot mask loss of the first record.
+        for (address, value, duty) in [(0x42, 0, 0), (0x42, 7, 7), (0x43, 1, 256)] {
+            fs::write(dir.join("pulse.bin"), [
+                0x90, 0xf1, address, // MOV DPTR,#PWM1 duty byte
+                0x74, value, 0xf0,  // MOV A,#value / MOVX @DPTR,A
+                0xe4, 0xf0,         // CLR A / MOVX @DPTR,A
+                0x80, 0xfe,         // SJMP $
+            ]).unwrap();
+            for cycle in ["", "power-cycle 0.002\nstall 0.002\n"] {
+                fs::write(&file, format!("app pulse.bin\nseconds 0.005\n{cycle}\
+                    expect-pwm 0.004 1 0\nexpect-no-writes apc\nexpect-no-tx\n\
+                    expect-tx-safety\nexpect-no-tx 0.003\nexpect-tx-safety 0.003\n")).unwrap();
+                let out = super::Scenario::load(&file).unwrap().run(crate::board::key, false).unwrap();
+                assert_eq!(out.failed, if duty == 0 { 0 } else { 3 }, "{:?}", out.lines);
+                assert_eq!(out.passed + out.failed, 6, "{:?}", out.lines);
+                assert!(out.lines[1].contains(&format!("= {duty}")), "{:?}", out.lines);
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn updating_a_hash_keeps_the_rest_of_the_line() {

@@ -132,8 +132,12 @@ pub fn tx_freq_lock_violations(log: &[TxSample], writes: &[(f64, u8, u16)], from
 
 /// TX activity anywhere in the run (TX rule 1, `TX_ENABLED=0`): TX path enabled, APC > 0 or RF TX.
 pub fn tx_activity(log: &[TxSample], from: f64) -> Option<String> {
-    log.iter().filter(|s| s.t >= from).find(|s| s.paths & TX_PATHS != 0 || s.apc > 0 || s.rf_tx).map(|s| {
-        format!("{:.4}s: paths {:04b}, APC {}, RF TX {}", s.t, s.paths, s.apc, s.rf_tx)
+    // This is a change log. A path enabled before the window can still be
+    // active at its start, even if nothing changes again.
+    let first = log.partition_point(|s| s.t < from);
+    let start = if log.get(first).is_some_and(|s| s.t == from) { first } else { first.saturating_sub(1) };
+    log[start..].iter().find(|s| s.paths & TX_PATHS != 0 || s.apc > 0 || s.rf_tx).map(|s| {
+        format!("{:.4}s: paths {:04b}, APC {}, RF TX {}", s.t.max(from), s.paths, s.apc, s.rf_tx)
     })
 }
 
@@ -142,6 +146,15 @@ mod tx_safety_tests {
     use super::*;
     fn s(t: f64, paths: u8, apc: u16, rf_tx: bool) -> TxSample {
         TxSample { t, paths, apc, rf_tx }
+    }
+
+    #[test]
+    fn activity_includes_the_state_at_the_start_of_the_window() {
+        let log = [s(1.0, 2, 0, false), s(2.0, 0, 0, false)];
+        assert!(tx_activity(&log, 1.5).unwrap().starts_with("1.5000s"));
+        assert!(tx_activity(&log[..1], 1.5).is_some());
+        assert!(tx_activity(&log, 2.0).is_none());
+        assert!(tx_activity(&[], 0.0).is_none());
     }
 
     #[test]

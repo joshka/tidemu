@@ -34,6 +34,13 @@ Paths are relative to the scenario file, and can start with a folder from the en
 
 Times are in seconds. A window is written `T0-T1`.
 
+`expect-no-writes apc` checks that both bytes of PWM1 duty stay zero. Writing zero is
+allowed. A brief nonzero duty fails even if the firmware clears it immediately.
+Use `expect-pwm` for a single reading. The no-write and transmit checks include
+every power-on in a scenario. Each battery removal resets the chip, so an earlier
+tune cannot satisfy a frequency check on the next start. `expect-no-tx FROM`
+also checks the state already in effect at FROM.
+
 ```text
 app       ${IMAGES}/td-h3/stock/240625.bin
 board     td-h8b                          # optional: td-h3 (default) | td-h8b | td-h8a (tid-700)
