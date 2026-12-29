@@ -17,7 +17,8 @@
 //! signal    4-6:136.050:-70                 # as --signal
 //! uart1     5.0 30 00                       # hex bytes queued at a time
 //! eeprom-set 0000 00 DB BA 00               # patch EEPROM bytes (hex address) before boot
-//! expect-no-writes eeprom 1F50-1F7F          # no EEPROM write in a range (also bk|eeprom|apc overall)
+//! expect-no-writes eeprom 1F50-1F7F          # no EEPROM write committed in a range
+//! expect-no-writes eeprom-data              # no write data accepted, even without STOP
 //! model     cdcss-needs-ctc1                # opt-in model switches (chip/bk4819.rs)
 //! expect-wire-screen 4.75 9f3c0d2a11e4b7c8   # same mapping, hash before panel colour conversion
 //! expect-screen  4.75 9f3c0d2a11e4b7c8      # FNV-1a 64 of the glass (RGB565; 128×128, H8 160×128)
@@ -95,6 +96,15 @@ use crate::chip::{bk4819::Signal, font_rom::FontRom};
 use crate::png;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Copy)]
+enum WriteTarget {
+    Rf,
+    Eeprom,
+    EepromRange(u16, u16),
+    EepromData,
+    Apc,
+}
+
 #[derive(Debug, Clone)]
 enum Expect {
     Uart0Lost { min: u32, max: u32 },
@@ -107,7 +117,7 @@ enum Expect {
     Uart1Hex { t: f64, bytes: Vec<u8> },
     Uart0Hex { t: f64, bytes: Vec<u8> },
     NoNotes,
-    NoWrites(String),
+    NoWrites(WriteTarget),
     /// `expect-assumption-max KEY N`: the run relied on assumption KEY with count ≤ N (assumptions::ASSUMPTIONS;
     /// for wdt-period the count is the longest clear gap in % of the period). Absent = 0.
     AssumptionMax(String, u64),
@@ -129,7 +139,7 @@ enum Expect {
     Fm { t: f64, khz: u32, state: String },
     /// `expect-pwm T CH DUTY`: the 16-bit PWM duty register of channel CH (XSFR 0xF140 + 2·CH, low byte first) at T.
     Pwm { t: f64, ch: u8, duty: u16 },
-    /// `expect-eeprom [T] ADDR BYTES`: the EEPROM array (programmed bytes only, not a page in its tWR cycle).
+    /// `expect-eeprom [T] ADDR BYTES` reads the array as updated at STOP, even during tWR.
     Eeprom { t: Option<f64>, addr: u16, bytes: Vec<u8> },
     /// `expect-fsk-tx T0-T1 BYTES`: an FSK frame finished sending in the window, starting with BYTES (hex).
     FskTx { t0: f64, t1: f64, prefix: Vec<u8>, want: bool },
@@ -555,19 +565,23 @@ impl Scenario {
                 }
                 "expect-tuned" => { need(3)?; sc.expects.push(Expect::Tuned { t: num(w[1]).map_err(err)?, hz: (num(w[2]).map_err(err)? * 1e6).round() as u64 }) }
                 "expect-no-writes" => {
-                    need(2)?;
-                    if !matches!(w[1], "bk" | "eeprom" | "apc") {
-                        return Err(err("expect-no-writes bk|eeprom|apc [LO-HI hex range, eeprom only]".into()));
-                    }
-                    // `expect-no-writes eeprom 1F50-1F7F`: no write anywhere in that range.
-                    match w.get(2) {
-                        Some(r) if w[1] == "eeprom" && !r.starts_with('#') => {
+                    let target = match &w[1..] {
+                        ["bk"] => WriteTarget::Rf,
+                        ["apc"] => WriteTarget::Apc,
+                        ["eeprom"] => WriteTarget::Eeprom,
+                        ["eeprom-data"] => WriteTarget::EepromData,
+                        ["eeprom", r] => {
                             let (a, b) = r.split_once('-').ok_or_else(|| err("range: LO-HI (hex)".into()))?;
                             let p = |v: &str| u16::from_str_radix(v.trim_start_matches("0x"), 16).map_err(|_| err("range: hex".into()));
-                            sc.expects.push(Expect::NoWrites(format!("eeprom:{:04X}-{:04X}", p(a)?, p(b)?)));
+                            let (lo, hi) = (p(a)?, p(b)?);
+                            if lo > hi {
+                                return Err(err("range: LO must not exceed HI".into()));
+                            }
+                            WriteTarget::EepromRange(lo, hi)
                         }
-                        _ => sc.expects.push(Expect::NoWrites(w[1].into())),
-                    }
+                        _ => return Err(err("expect-no-writes bk|eeprom|eeprom-data|apc [LO-HI hex range, eeprom only]".into())),
+                    };
+                    sc.expects.push(Expect::NoWrites(target));
                 }
                 "expect-tx-safety" | "expect-no-tx" | "expect-tx-unsafe" => {
                     // expect-tx-unsafe takes an optional quoted substring the violation must contain.
@@ -782,9 +796,9 @@ impl Scenario {
                     9 => m.board.ble_link = Some(true),
                     10 => m.board.ble_link = Some(false),
                     _ => {
-                        // Battery out and back: a fresh board and CPU with the EEPROM array kept. A page still in
-                        // its tWR cycle is lost (only `mem` carries over). Time, UART0/UART1 output, the BLE link, the EEPROM write log
-                        // and held keys continue. Save each TX timeline before resetting the board.
+                        // The model updates EEPROM memory at STOP. A fresh board keeps that array
+                        // and the write history, discarding any uncommitted page and busy interval.
+                        // Time, UART output, the BLE link and held keys continue.
                         let old = &mut m.board;
                         let mut b = build(old.eeprom.dev.mem.clone())?;
                         prior_rf_writes += old.rf_writes();
@@ -792,6 +806,7 @@ impl Scenario {
                         b.tsys = old.tsys;
                         b.uart1.tx = old.uart1.tx.clone();
                         b.eeprom.dev.writes = old.eeprom.dev.writes.clone();
+                        b.eeprom.dev.write_data_bytes = old.eeprom.dev.write_data_bytes;
                         b.keys = old.keys.clone();
                         b.uart0.tx = old.uart0.tx.clone();
                         b.uart0.overrun = old.uart0.overrun;
@@ -1028,15 +1043,14 @@ impl Scenario {
                     res(&mut o, got == Some((*khz, state.as_str())), format!("RDA5807 @{t}s = {:.3} MHz {state} (got {:?})", *khz as f64 / 1000.0, got.map(|(k, s)| (k as f64 / 1000.0, s))));
                 }
                 Expect::NoWrites(what) => {
-                    let (n, detail) = match what.as_str() {
-                        "bk" => (prior_rf_writes + b.rf_writes(), "RF chip register writes".to_string()),
-                        "eeprom" => (b.eeprom.dev.writes.len() as u64, format!("EEPROM bytes written{}", ee_spans(b.eeprom.dev.writes.keys().copied()))),
-                        r if r.starts_with("eeprom:") => {
-                            let lo = u16::from_str_radix(&r[7..11], 16).unwrap();
-                            let hi = u16::from_str_radix(&r[12..16], 16).unwrap();
+                    let (n, detail) = match *what {
+                        WriteTarget::Rf => (prior_rf_writes + b.rf_writes(), "RF chip register writes".to_string()),
+                        WriteTarget::Eeprom => (b.eeprom.dev.writes.len() as u64, format!("EEPROM bytes written{}", ee_spans(b.eeprom.dev.writes.keys().copied()))),
+                        WriteTarget::EepromData => (b.eeprom.dev.write_data_bytes, "EEPROM write data bytes accepted".to_string()),
+                        WriteTarget::EepromRange(lo, hi) => {
                             (b.eeprom.dev.writes.range(lo..=hi).count() as u64, format!("EEPROM bytes written in {lo:04X}-{hi:04X}"))
                         }
-                        _ => {
+                        WriteTarget::Apc => {
                             // Each write to either byte of PWM1 updates the TX timeline,
                             // even when the very next instruction clears the duty.
                             let peak = tx_runs().flat_map(|(_, tx, _)| tx).map(|s| s.apc).max().unwrap_or(0);
@@ -1105,6 +1119,71 @@ impl Scenario {
 #[cfg(test)]
 mod tests {
     use super::with_hash;
+
+    /// TD-H3 bus stimulus. SCL is P1.6 and SDA is P5.0, driven low or released via P5TRIS.
+    fn eeprom_program(bytes: &[u8], stop: bool) -> Vec<u8> {
+        let mut code = vec![0x75, 0xd8, 0xfe, 0x75, 0xa1, 0x40]; // SDA latch low, SCL output high
+        let mut edge = |op: &[u8]| {
+            code.extend_from_slice(op);
+            code.extend([0x7f, 32, 0xdf, 0xfe]); // MOV R7,#32 / DJNZ R7,$ for the bus timing
+        };
+        let (high, low) = (&[0xd2, 0x96], &[0xc2, 0x96]); // SETB / CLR SCL
+        edge(&[0x75, 0xa5, 1]); // START
+        edge(low);
+        for byte in bytes {
+            for bit in (0..8).rev() {
+                edge(&[0x75, 0xa5, u8::from(byte & (1 << bit) == 0)]);
+                edge(high);
+                edge(low);
+            }
+            edge(&[0x75, 0xa5, 0]); // release for ACK
+            edge(high);
+            edge(low);
+        }
+        if stop {
+            edge(&[0x75, 0xa5, 1]);
+            edge(high);
+            edge(&[0x75, 0xa5, 0]);
+        }
+        code.extend([0x80, 0xfe]); // SJMP $
+        code
+    }
+
+    #[test]
+    fn eeprom_data_before_stop_and_power_cycle() {
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("tidemu-eeprom-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("write.scn");
+        let bytes = [0xa0, 0x00, 0x12, 0x5a];
+        for (len, stop) in [(3, true), (4, false), (4, true)] {
+            fs::write(dir.join("write.bin"), eeprom_program(&bytes[..len], stop)).unwrap();
+            let committed = len == 4 && stop;
+            let value = if committed { "5A" } else { "FF" };
+            // First stop the CPU on the next boot to test evidence from the first boot alone.
+            // Then let it run twice to check that the accepted byte count accumulates.
+            for (cycle, boots) in [("", 1), ("power-cycle 0.002\nstall 0.002\n", 1), ("power-cycle 0.002\n", 2)] {
+                fs::write(&file, format!("app write.bin\nseconds 0.005\neeprom-twr 5\n{cycle}\
+                    expect-no-writes eeprom-data\nexpect-no-writes eeprom\nexpect-no-writes eeprom 0012-0012\n\
+                    expect-no-writes eeprom 0013-0014\nexpect-eeprom 0012 {value}\nexpect-no-notes\n")).unwrap();
+                let out = super::Scenario::load(&file).unwrap().run(crate::board::key, false).unwrap();
+                let accepted = (len - 3) * boots;
+                let passes = [accepted == 0, !committed, !committed, true, true, true];
+                assert_eq!(out.failed, passes.iter().filter(|&&ok| !ok).count(), "{:?}", out.lines);
+                assert_eq!(out.lines.len(), passes.len());
+                for (line, pass) in out.lines.iter().zip(passes) {
+                    assert_eq!(line.trim_start().starts_with("PASS"), pass, "{:?}", out.lines);
+                }
+                assert!(out.lines[0].ends_with(&format!("= {accepted}")), "{:?}", out.lines);
+            }
+        }
+        for bad in ["eeprom-data 0000-0012", "eeprom 0013-0012", "eeprom-dataa"] {
+            fs::write(&file, format!("app write.bin\nexpect-no-writes {bad}\n")).unwrap();
+            assert!(super::Scenario::load(&file).is_err(), "{bad}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn apc_pulse_is_visible_after_clearing_duty_and_cycling_power() {

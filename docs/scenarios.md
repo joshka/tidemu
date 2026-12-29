@@ -41,6 +41,27 @@ every power-on in a scenario. Each battery removal resets the chip, so an earlie
 tune cannot satisfy a frequency check on the next start. `expect-no-tx FROM`
 also checks the state already in effect at FROM.
 
+For a read-only image, check both the EEPROM bus and the final settings. This example
+starts with blank memory and a two-byte marker, then boots twice.
+
+```text
+app ${BUILD}/firmware.bin
+eeprom-set 1FF0 85 58
+seconds 4
+power-cycle 2
+expect-no-writes eeprom-data
+expect-no-writes eeprom
+expect-eeprom 1FF0 85 58
+```
+
+`eeprom-data` counts each write data byte the device accepts into its page buffer,
+including a byte it later discards or a repeated write of the same value. Setting
+the address for a read and clocking out read data are allowed. `eeprom` checks
+addresses programmed at STOP. Both checks cover the entire scenario across power cycles.
+The model updates memory at STOP and uses tWR to delay the next access. A power cycle
+keeps that memory and discards any uncommitted page and remaining busy time.
+This cannot predict which bytes survive an actual power loss during programming.
+
 ```text
 app       ${IMAGES}/td-h3/stock/240625.bin
 board     td-h8b                          # optional: td-h3 (default) | td-h8b | td-h8a (tid-700)
@@ -53,7 +74,8 @@ key       4.5 menu 0.2                    # time, key, hold seconds (write # as 
 signal    4-6:136.050:-70                 # as --signal
 uart1     5.0 30 00                       # hex bytes queued at a time
 eeprom-set 0000 00 DB BA 00               # patch EEPROM bytes (hex address) before boot
-expect-no-writes eeprom 1F50-1F7F          # no EEPROM write in a range (also bk|eeprom|apc overall)
+expect-no-writes eeprom 1F50-1F7F          # no EEPROM write committed in a range
+expect-no-writes eeprom-data              # no write data accepted, even without STOP
 model     cdcss-needs-ctc1                # opt-in model switches (chip/bk4819.rs)
 expect-wire-screen 4.75 9f3c0d2a11e4b7c8   # same mapping, hash before panel colour conversion
 expect-screen  4.75 9f3c0d2a11e4b7c8      # FNV-1a 64 of the glass (RGB565; 128×128, H8 160×128)

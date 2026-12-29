@@ -32,6 +32,9 @@ pub struct Eeprom {
     pub busy_naks: u64,
     /// Write cycles started (STOPs after at least one data byte).
     pub write_cycles: u64,
+    /// Write data bytes accepted into the page buffer, including repeated addresses
+    /// and bytes discarded before STOP. Excludes device and word addresses.
+    pub write_data_bytes: u64,
     /// Failed reads to inject (`eeprom-nack`): start address, from, to (seconds). The read address byte is NACKed.
     pub read_faults: Vec<(u16, f64, f64)>,
 }
@@ -65,6 +68,7 @@ impl Eeprom {
             page: Vec::new(),
             busy_naks: 0,
             write_cycles: 0,
+            write_data_bytes: 0,
             read_faults: Vec::new(),
         }
     }
@@ -116,6 +120,7 @@ impl I2cDevice for Eeprom {
                     crate::diag!("[eeprom] t={:.4} W {:#06X} = {:#04X} {}", self.ctx.0, self.addr, b, self.ctx_str());
                 }
                 // Latched into the page buffer; programmed at STOP (a later byte to the same address wins).
+                self.write_data_bytes += 1;
                 self.page.retain(|e| e.0 != self.addr);
                 self.page.push((self.addr, b));
                 self.addr = self.page_base | ((self.addr + 1) & 31);
@@ -199,6 +204,7 @@ mod eeprom_twr_tests {
         let mut m = master(2.5e-6);
         m.start();
         assert!(m.byte(0xA0) && m.byte(0x01) && m.byte(0x20) && m.byte(0x5A));
+        assert_eq!(m.bus.dev.write_data_bytes, 1);
         assert_eq!(m.bus.dev.mem[0x0120], 0xFF, "not programmed before STOP");
         m.stop();
         assert_eq!(m.bus.dev.mem[0x0120], 0x5A);
@@ -211,6 +217,7 @@ mod eeprom_twr_tests {
         m.start();
         assert!(m.byte(0xA0));
         m.stop();
+        assert_eq!(m.bus.dev.write_data_bytes, 1);
         assert!(m.bus.timing.pending.is_empty(), "2.5 µs edges meet the AT24C64 minimums");
     }
 
@@ -224,6 +231,44 @@ mod eeprom_twr_tests {
         m.stop();
         assert_eq!(m.bus.dev.mem[0x0010], 0xFF);
         assert_eq!(m.bus.dev.write_cycles, 0);
+        assert_eq!(m.bus.dev.write_data_bytes, 1);
+    }
+
+    #[test]
+    fn random_read_only_clocks_addresses_and_read_data() {
+        let mut m = master(2.5e-6);
+        m.bus.dev.mem[0x1234] = 0x5A;
+        m.start();
+        assert!(m.byte(0xA0) && m.byte(0x12) && m.byte(0x34));
+        m.start();
+        assert!(m.byte(0xA1));
+        let mut data = 0u8;
+        for _ in 0..8 {
+            m.set(true, true);
+            data = (data << 1) | u8::from(m.bus.sda_out());
+            m.set(false, true);
+        }
+        m.set(true, true); // NACK
+        m.set(false, true);
+        m.stop();
+        assert_eq!(data, 0x5A);
+        assert_eq!(m.bus.dev.write_data_bytes, 0);
+        assert_eq!(m.bus.dev.write_cycles, 0);
+    }
+
+    #[test]
+    fn every_data_byte_counts_even_after_page_wrap_and_with_unchanged_memory() {
+        let mut m = master(2.5e-6);
+        m.start();
+        assert!(m.byte(0xA0) && m.byte(0) && m.byte(0));
+        for _ in 0..33 {
+            assert!(m.byte(0xFF));
+        }
+        m.stop();
+        assert_eq!(m.bus.dev.write_data_bytes, 33);
+        assert_eq!(m.bus.dev.writes.len(), 32);
+        assert_eq!(m.bus.dev.write_cycles, 1);
+        assert!(m.bus.dev.mem.iter().all(|&b| b == 0xFF));
     }
 
     #[test]
