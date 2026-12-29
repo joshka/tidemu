@@ -209,6 +209,49 @@ mod tests {
     }
 
     #[test]
+    fn polling_with_and_without_a_status_write_matches_the_timed_screen_fills() {
+        // Short and clear loops in docs/accuracy.md. Exercise the CPU, bus clock and flags
+        // together, including the phase changes from the two nested DJNZs.
+        for (clear, radio_us) in [(false, 39_630), (true, 43_730)] {
+            // R4:R5 hold one pixel, R6:R7 count 64 blocks of 256 pixels.
+            let mut code = vec![0x7C, 0x12, 0x7D, 0x34, 0x7E, 64, 0x7F, 0];
+            let wait = [0xE5, SPSR, 0x30, 0xE7, 0xFB]; // MOV A,SPSR then JNB ACC.7 back to MOV
+            let top = code.len();
+            for op in [0x8C, 0x8D] {
+                code.extend(wait);
+                if clear {
+                    code.extend([0x75, SPSR, 0]);
+                }
+                code.extend([op, SPDR]); // MOV SPDR,R4 or R5
+            }
+            for djnz in [0xDF, 0xDE] {
+                let offset = top as i8 - (code.len() + 2) as i8;
+                code.extend([djnz, offset as u8]);
+            }
+            code.extend(wait);
+
+            let mut m = display(&code);
+            m.board.sfr_write(SPDR, 0x2C); // RAMWR, then let it finish
+            m.board.tick(6);
+            m.board.tick(40);
+            m.board.sfr_write(P0, 0xFF); // D/C high for pixels
+            let start = m.board.tsys;
+            while (m.cpu.pc as usize) < code.len() {
+                assert!(m.board.tsys < crate::cpu::FSYS / 20, "still waiting after 50 ms");
+                m.step();
+            }
+            assert!(m.board.notes.is_empty());
+            assert_eq!(m.board.lcd.pixels, 128 * 128);
+            // The probe also timed setting the window and entering and leaving the loop.
+            let us = (m.board.tsys - start) * 1_000_000 / crate::cpu::FSYS;
+            assert!(
+                us.abs_diff(radio_us) <= 50,
+                "clear={clear}, {us} us, expected about {radio_us}"
+            );
+        }
+    }
+
+    #[test]
     fn spi_rate_selects_the_clock_edge_and_the_duration_of_eight_bits() {
         for (bits, period) in [
             (0, 4),
