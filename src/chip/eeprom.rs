@@ -4,7 +4,7 @@
 use super::i2c::{I2cDevice, I2cLimits};
 use std::collections::BTreeMap;
 
-/// AT24C64D at VCC 1.7–5.5 V (400 kHz column): DS20005937 Table 6-3 [S29].
+/// AT24C64D at VCC 1.7–5.5 V (400 kHz column): DS20005937D Table 4-3 [S29].
 pub const AT24C64_LIMITS: I2cLimits =
     I2cLimits { t_low: 1.3e-6, t_high: 0.6e-6, t_su_sta: 0.6e-6, t_hd_sta: 0.6e-6, t_su_sto: 0.6e-6, t_buf: 1.3e-6, source: "AT24C64D DS20005937 [S29]" };
 
@@ -24,7 +24,7 @@ pub struct Eeprom {
     pub now: f64,
     /// Self-timed write cycle: data bytes are latched into a page buffer and programmed at STOP; until
     /// `now` passes `busy_until` the part does not acknowledge its address (DS20005937 §7.3 acknowledge
-    /// polling; tWR ≤ 5 ms, Table 6-3 [S29]). 0 = no write cycle (the old instant model).
+    /// polling; tWR ≤ 5 ms, Table 4-3 [S29]). 0 = no write cycle (the old instant model).
     pub t_wr: f64,
     busy_until: f64,
     page: Vec<(u16, u8)>,
@@ -39,7 +39,7 @@ pub struct Eeprom {
     pub read_faults: Vec<(u16, f64, f64)>,
 }
 
-/// AT24C64D tWR maximum, DS20005937 Table 6-3 [S29].
+/// AT24C64D tWR maximum, DS20005937D Table 4-3 [S29].
 pub const AT24C64_TWR_MAX: f64 = 5e-3;
 /// Default modelled tWR [inferred]. Stock firmware doesn't acknowledge-poll: it waits a fixed time between
 /// page writes and retries a NACKed address with no timeout until the watchdog resets it. Measured in
@@ -88,6 +88,9 @@ impl Eeprom {
 }
 
 impl I2cDevice for Eeprom {
+    fn data_setup_min(&self) -> Option<f64> {
+        Some(100e-9) // DS20005937D Table 4-3, tSU.DAT [S29]
+    }
     fn select(&mut self, addr: u8) -> bool {
         if addr & 0xFE != 0xA0 {
             return false;
@@ -162,9 +165,15 @@ mod eeprom_twr_tests {
     }
     impl M {
         fn set(&mut self, scl: bool, sda: bool) {
-            self.bus.now += self.dt;
+            self.after(self.dt, scl, sda);
+        }
+        fn after(&mut self, dt: f64, scl: bool, sda: bool) {
+            self.bus.now += dt;
             self.bus.dev.now = self.bus.now;
             self.bus.update(scl, sda);
+        }
+        fn setup(&self) -> Option<(f64, u64)> {
+            self.bus.timing.stats.iter().find(|s| s.0 == "tSU.DAT").map(|&(_, dt, n)| (dt, n))
         }
         fn start(&mut self) {
             self.set(true, true);
@@ -176,14 +185,17 @@ mod eeprom_twr_tests {
             self.set(true, false);
             self.set(true, true);
         }
-        /// Clock out a byte; true = ACKed.
-        fn byte(&mut self, b: u8) -> bool {
+        fn bits(&mut self, b: u8) {
             for i in 0..8 {
                 let bit = b & (0x80 >> i) != 0;
                 self.set(false, bit);
                 self.set(true, bit);
                 self.set(false, bit);
             }
+        }
+        /// Clock out a byte; true = ACKed.
+        fn byte(&mut self, b: u8) -> bool {
+            self.bits(b);
             self.set(false, true);
             self.set(true, true);
             let ack = !self.bus.sda_out();
@@ -197,6 +209,101 @@ mod eeprom_twr_tests {
         bus.limits = Some(AT24C64_LIMITS);
         bus.dev.t_wr = AT24C64_TWR_MAX;
         M { bus, dt }
+    }
+
+    #[test]
+    fn setup_checks_the_last_master_edge_at_the_address_and_data_bits() {
+        for address in [true, false] {
+            for ns in [0, 99, 100, 101, 199, 200, 201] {
+                let mut m = master(2.5e-6);
+                m.start();
+                if !address {
+                    assert!(m.byte(0xA0));
+                }
+                m.bus.timing = Default::default();
+                // Last transition wins. An unrelated pin update must not shorten setup.
+                m.set(false, address);
+                m.set(false, !address);
+                m.set(false, address);
+                let dt = f64::from(ns) / 1e9;
+                m.after(dt, true, address);
+                m.set(true, address);
+                m.set(false, address);
+                let (t, n) = m.setup().unwrap();
+                assert!((t - dt).abs() < 1e-15);
+                assert_eq!(n, u64::from(ns < 100), "{ns} ns");
+                assert_eq!(m.bus.timing.pending.len(), usize::from(ns < 200), "{ns} ns");
+            }
+        }
+    }
+
+    #[test]
+    fn setup_distinguishes_clock_edges_and_repeated_pin_samples() {
+        let mut m = master(2.5e-6);
+        m.start();
+        m.set(true, true); // change SDA and raise SCL at once
+        m.set(false, false); // change SDA on the fall for the next bit
+        assert_eq!(m.setup(), Some((0.0, 1)));
+        m.bus.timing = Default::default();
+        m.set(false, false); // no pin change
+        m.after(10e-9, true, false);
+        m.set(false, false);
+        let (dt, n) = m.setup().unwrap();
+        assert!((dt - 2.51e-6).abs() < 1e-15);
+        assert_eq!(n, 0);
+        m.bus.timing = Default::default();
+        m.set(false, false);
+        m.set(true, false);
+        m.set(false, false);
+        assert_eq!(m.setup(), None, "no new data edge");
+    }
+
+    #[test]
+    fn setup_excludes_the_clock_before_restart_or_stop() {
+        for restart in [true, false] {
+            let mut m = master(2.5e-6);
+            m.start();
+            assert!(m.byte(0xA0));
+            m.bus.timing = Default::default();
+            m.set(false, !restart);
+            m.set(false, restart);
+            m.after(50e-9, true, restart);
+            m.set(true, !restart); // high SCL plus falling SDA for START or rising SDA for STOP
+            m.set(false, !restart);
+            assert_eq!(m.setup(), None);
+        }
+    }
+
+    #[test]
+    fn setup_excludes_the_chip_ack_and_transmitted_bits_but_checks_the_master_ack() {
+        let mut m = master(2.5e-6);
+        m.start();
+        m.bits(0xA0);
+        m.bus.timing = Default::default();
+        m.set(false, true); // release a low bit just before clocking the chip's ACK
+        m.after(50e-9, true, true);
+        m.set(false, true);
+        assert_eq!(m.setup(), None);
+
+        for data in [0xAA, 0x55] {
+            let mut m = master(2.5e-6);
+            m.bus.dev.mem[0] = data;
+            m.start();
+            assert!(m.byte(0xA1));
+            m.bus.timing = Default::default();
+            for _ in 0..8 {
+                m.set(false, true); // only the chip is changing SDA
+                m.after(50e-9, true, true);
+                m.set(false, true);
+            }
+            assert_eq!(m.setup(), None);
+            m.set(false, false); // master ACK
+            m.after(50e-9, true, false);
+            m.set(false, false);
+            let (dt, n) = m.setup().unwrap();
+            assert!((dt - 50e-9).abs() < 1e-15);
+            assert_eq!(n, 1);
+        }
     }
 
     #[test]
@@ -242,6 +349,7 @@ mod eeprom_twr_tests {
         assert!(m.byte(0xA0) && m.byte(0x12) && m.byte(0x34));
         m.start();
         assert!(m.byte(0xA1));
+        m.bus.timing = Default::default();
         let mut data = 0u8;
         for _ in 0..8 {
             m.set(true, true);
@@ -252,6 +360,7 @@ mod eeprom_twr_tests {
         m.set(false, true);
         m.stop();
         assert_eq!(data, 0x5A);
+        assert_eq!(m.setup(), None, "master stayed released for the read and NACK");
         assert_eq!(m.bus.dev.write_data_bytes, 0);
         assert_eq!(m.bus.dev.write_cycles, 0);
     }

@@ -172,6 +172,24 @@ The first run opens the receive menu. The second intentionally fails its screen 
 the firmware stays on the main screen. This tests how sensitive that scan is to an assumed input
 level. It cannot predict whether another radio will miss a press.
 
+## EEPROM data setup
+
+`EEPROM I²C shortest` reports `tSU.DAT` for the AT24C64. The AT24C64D minimum is
+100 ns ([S29](sources.md), DS20005937D, Table 4-3). A note warns when a sample is
+under twice that time. The summary counts samples below the minimum separately.
+
+The model measures from the last change of the master's SDA during SCL low to
+the next rising clock edge. It includes address bits, write data and the master's
+ACK or NACK after a read. A simultaneous change and rise gives zero. Holding the
+same level gives no new sample. The chip's read data and ACK are excluded.
+The measurement only counts once SCL falls again, since START or STOP could
+still replace the data bit while SCL is high. The warning names the instruction
+at this falling edge. Look back to the preceding rise to find the sampling edge.
+
+The timestamps are instruction boundaries. They omit the delay from the register
+write to the pin, the pull-up's rise time and the voltage threshold where the
+chip samples SDA. Check those with a scope before relying on a small margin.
+
 ## FM broadcast on the TD-H3
 
 On limehawk's radio, P3.6 always read 0 as an input, so nothing could be read from the FM chip. Stock and

@@ -18,6 +18,10 @@ pub trait I2cDevice {
     fn read_after_write(&self) -> bool {
         false
     }
+    /// Minimum setup time in seconds for data sent by the master, if documented.
+    fn data_setup_min(&self) -> Option<f64> {
+        None
+    }
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -46,7 +50,7 @@ pub struct I2cLimits {
 /// Shortest interval of each kind seen on a bus, and how often each datasheet minimum was broken.
 #[derive(Clone, Debug, Default)]
 pub struct I2cTiming {
-    /// (name, shortest seen in s, violations); names: tLOW tHIGH tSU.STA tHD.STA tSU.STO tBUF.
+    /// (name, shortest seen in s, violations); names: tLOW tHIGH tSU.DAT tSU.STA tHD.STA tSU.STO tBUF.
     pub stats: Vec<(&'static str, f64, u64)>,
     /// New violations not yet reported (name, seen s, limit s); the board turns them into notes.
     pub pending: Vec<(&'static str, f64, f64)>,
@@ -106,6 +110,11 @@ pub struct I2cBus<D: I2cDevice> {
     t_fall: Option<f64>,
     t_start: Option<f64>,
     t_stop: Option<f64>,
+    /// Master SDA before this device's pull-down, its last change during SCL low,
+    /// and a provisional setup interval for the current high phase.
+    master_sda: bool,
+    t_master_sda: Option<f64>,
+    pending_setup: Option<f64>,
 }
 
 impl<D: I2cDevice> I2cBus<D> {
@@ -128,6 +137,9 @@ impl<D: I2cDevice> I2cBus<D> {
             t_fall: None,
             t_start: None,
             t_stop: None,
+            master_sda: true,
+            t_master_sda: None,
+            pending_setup: None,
         }
     }
 
@@ -136,12 +148,45 @@ impl<D: I2cDevice> I2cBus<D> {
         !self.pull
     }
 
-    /// Update with the master's view of the lines (SDA already includes this device's pull).
+    /// Check only master-driven bits. The rise before a repeated START or STOP looks
+    /// like a data clock until SDA changes while SCL is high, so wait for the fall.
+    fn data_setup(&mut self, scl: bool, sda_master: bool, start_or_stop: bool, min: f64) {
+        if self.master_sda != sda_master && (!self.scl || !scl) {
+            self.t_master_sda = Some(self.now); // simultaneous SDA change and SCL rise gives zero
+        }
+        self.master_sda = sda_master;
+        if start_or_stop {
+            self.pending_setup = None;
+        } else if scl && !self.scl {
+            let changed = self.t_master_sda.take();
+            let master_bit = match self.mode {
+                I2cMode::Addr | I2cMode::Rx => self.bit < 8, // address or data, excluding slave ACK
+                I2cMode::Tx => self.bit == 8, // master ACK/NACK after reading a byte
+                _ => false,
+            };
+            if master_bit {
+                self.pending_setup = changed.map(|t| {
+                    // Subtracting timestamps exactly on a threshold can round down.
+                    [min, MARGIN * min].into_iter().find(|dt| self.now == t + dt).unwrap_or(self.now - t)
+                });
+            }
+        } else if !scl && self.scl {
+            if let Some(dt) = self.pending_setup.take() {
+                self.timing.check("tSU.DAT", dt, self.limits.map(|_| min));
+            }
+        }
+    }
+
+    /// Feed the master's line levels before this device's open-drain SDA pull.
     pub fn update(&mut self, scl: bool, sda_master: bool) {
         let sda = sda_master && !self.pull;
         let lim = self.limits;
         let since = |t: Option<f64>, now: f64| t.map(|t| now - t);
-        if scl && self.scl && sda != self.sda {
+        let start_or_stop = scl && self.scl && sda != self.sda;
+        if let Some(min) = self.dev.data_setup_min() {
+            self.data_setup(scl, sda_master, start_or_stop, min);
+        }
+        if start_or_stop {
             // SDA change while SCL high: start or stop.
             if !sda {
                 // START: SCL high since t_rise (tSU.STA for a repeated start), bus free since STOP (tBUF).
