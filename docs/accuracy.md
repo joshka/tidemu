@@ -174,9 +174,26 @@ level. It cannot predict whether another radio will miss a press.
 
 ## FM broadcast on the TD-H3
 
-On limehawk's radio, P3.6 always read 0 as an input, so nothing could be read from the FM chip. Stock and
-NicFW both try to read it, and nobody has checked whether they manage. tidemu lets them. `--fm-sda-low`
-gives limehawk's result.
+The FM receiver and the U4 voice chip share P3.6. On a TD-H3 tested on 2026-12-28, the MCU read 0
+on the released pin with its internal pull-up both off and on. FM was off. Limehawk also saw zeros,
+including during reads from the FM chip. The voltage at the receiver and its input threshold are unknown.
+
+By default a released wire rises, so firmware can read FM signal levels. With `--fm-sda-low` we assume
+the **wire** stays low whenever the MCU lets go. This affects both devices and the MCU, on TD-H3 only.
+
+- A master that releases SDA for a 1 cannot even make START. Active highs still work. Stock firmware
+  can write the tuning registers and enable audio under either setting.
+- The receiver can hold SDA low or release it. With the flag set the MCU samples zero in both cases.
+  Even an unanswered address looks acknowledged, and a released final NACK asks for another byte.
+- In [the stock FM test](../scenarios/stock-240625/fm.scn) software seek stops on 88.0 MHz.
+  [With SDA low](../scenarios/stock-240625/fm-sda-low.scn) it goes on to 87.9 MHz.
+
+In a [diagnostic capture](scenarios.md#capture-a-run), the `ack` in `rda_address` and the bytes in
+`rda_read_byte` describe the receiver's response. `gpio_sample` records what the MCU read with a bit
+instruction. A device pulling low wins on the simulated wire even if the MCU drives high. Output
+pins still read back their latch.
+This digital model cannot tell us the current during such overlaps, how fast edges move, or whether
+FM audio works on a radio.
 
 ## Defaults worth knowing
 

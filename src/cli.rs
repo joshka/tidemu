@@ -46,7 +46,7 @@ const USAGE: &str = "usage: tidemu --app IMAGE.bin [options]\n       tidemu --sc
   --log-pins             print every change of the LED/amp/RF-enable/torch outputs
   --noise-floor DBM      RSSI with no signal (default -125)
   --settle-us N          simple step instead of the measured ~20 ms climb: REG_67 reads the floor for N µs after a REG_38/39 write
-  --fm-sda-low           P3.6 reads 0 as an input, as limehawk saw on a radio (no RDA5807 reads)
+  --fm-sda-low           on TD-H3, released P3.6 stays low on the FM/U4 wire (also with --scenario)
   --key-high X           TD-H3 keypad input threshold as a fraction of supply (default 0.5, try 0.7)
   --sdio-rise-us N       how long the BK4819's data line takes to read 1 (TD-H3 default 0.55, from a radio; 0 = at once)
   --jitter DB            ±DB RSSI jitter hashed from frequency and sweep count (default 0)
@@ -144,6 +144,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 sc.movx_ri = crate::board::RiPage::parse(v).ok_or("--movx-ri-page: 0, dph or p2")?;
             }
             sc.key_high = key_high.or(sc.key_high);
+            sc.fm_sda_low |= opt.contains_key("fm-sda-low");
             sc.trace_bk = opt.contains_key("trace-bk");
             if let Some(v) = opt.get("settle-us") {
                 sc.settle_us = Some(parse_num(v)? as f64);

@@ -60,7 +60,7 @@
 //! noise-floor -120                         # no-signal level, dBm (default -125)
 //! jitter    3                               # ±dB RSSI jitter, hashed from frequency and sweep count
 //! settle-us 1000                            # simple step in place of the measured climb: REG_67 reads the floor this long after a REG_38/39 write
-//! fm-sda-low                               # P3.6 reads 0 as an input (limehawk, on a radio)
+//! fm-sda-low                               # on TD-H3, released P3.6 stays low on the FM/U4 wire
 //! key-high 0.7                             # TD-H3 keypad threshold as a fraction of the supply (default 0.5)
 //! sdio-rise-us 1.9                         # how long the BK4819's data line takes to rise (TD-H3 default 0.55; 0 = at once)
 //! rssi-climb                                # the measured climb, now the default; overrides settle-us
@@ -1119,6 +1119,31 @@ impl Scenario {
 #[cfg(test)]
 mod tests {
     use super::with_hash;
+
+    #[test]
+    fn fm_data_bias_from_scenario_or_command_line_survives_a_power_cycle() {
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("tidemu-fm-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("read.scn");
+        fs::write(dir.join("read.bin"), [
+            0xa2, 0xb6,        // MOV C,P3.6
+            0x92, 0xc3,        // MOV P4.3,C (AMP)
+            0x75, 0xa4, 0x08,  // MOV P4TRIS,#8
+            0x80, 0xfe,        // SJMP $
+        ]).unwrap();
+        for (directive, flag, level) in [("", false, 1), ("fm-sda-low", false, 0), ("", true, 0)] {
+            fs::write(&file, format!("app read.bin\nseconds 0.005\n{directive}\npower-cycle 0.002\n\
+                expect-level 0.001 AMP {level}\nexpect-level 0.004 AMP {level}\n")).unwrap();
+            let mut args = vec!["--scenario".into(), file.to_str().unwrap().into()];
+            if flag {
+                args.push("--fm-sda-low".into());
+            }
+            crate::cli::run(args).unwrap();
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// TD-H3 bus stimulus. SCL is P1.6 and SDA is P5.0, driven low or released via P5TRIS.
     fn eeprom_program(bytes: &[u8], stop: bool) -> Vec<u8> {
