@@ -319,6 +319,11 @@ fn num(s: &str) -> Result<f64, String> {
     s.parse().map_err(|_| format!("bad number {s}"))
 }
 
+/// A time or duration a check depends on. NaN compares false with everything, so it would switch the check off.
+fn check_time(s: &str) -> Result<f64, String> {
+    num(s).and_then(|v| if v.is_finite() && v >= 0.0 { Ok(v) } else { Err(format!("want a time of 0 or more, got {s}")) })
+}
+
 fn span(s: &str) -> Result<(f64, f64), String> {
     let (a, b) = s.split_once('-').ok_or(format!("want T0-T1, got {s}"))?;
     Ok((num(a)?, num(b)?))
@@ -610,19 +615,24 @@ impl Scenario {
                     };
                     let w: Vec<&str> = body.split_whitespace().collect();
                     let args: Vec<&str> = w[1..].iter().copied().take_while(|v| !v.starts_with('#')).collect();
-                    let mut from = 0.0;
+                    let mut from = None;
                     let mut hold = None;
                     let mut i = 0;
                     while i < args.len() {
                         if args[i] == "hold" && w[0] != "expect-no-tx" {
                             let ms = args.get(i + 1).ok_or_else(|| err("hold MS".into()))?;
-                            hold = Some(num(ms).map_err(err)? / 1000.0);
+                            if hold.replace(check_time(ms).map_err(err)? / 1000.0).is_some() {
+                                return Err(err(format!("{} takes one hold", w[0])));
+                            }
                             i += 2;
                         } else {
-                            from = num(args[i]).map_err(err)?;
+                            if from.replace(check_time(args[i]).map_err(err)?).is_some() {
+                                return Err(err(format!("{} takes one FROM", w[0])));
+                            }
                             i += 1;
                         }
                     }
+                    let from = from.unwrap_or(0.0);
                     sc.expects.push(match w[0] {
                         "expect-no-tx" => Expect::NoTx(from),
                         "expect-tx-unsafe" => Expect::TxUnsafe(from, hold, want),
@@ -739,6 +749,7 @@ impl Scenario {
         // frequency, key-down or ramp from one physical power-on to the next.
         let mut prior_tx = Vec::new();
         let mut prior_rf_writes = 0;
+        let mut prior_assumptions: Vec<(&'static str, u64)> = Vec::new();
 
         // Timeline: key presses/releases and UART injections.
         let mut events: Vec<(f64, u8, usize)> = Vec::new(); // (t, kind 0=press 1=release 2=uart, index)
@@ -817,17 +828,20 @@ impl Scenario {
                     _ => {
                         // The model updates EEPROM memory at STOP. A fresh board keeps that array
                         // and the write history, discarding any uncommitted page and busy interval.
-                        // Time, UART output, the BLE link and held keys continue.
+                        // Time, UART output, the BLE link, held keys, a held jack PTT and diagnostics continue.
                         let old = &mut m.board;
                         let mut b = build(old.eeprom.dev.mem.clone())?;
                         prior_rf_writes += old.rf_writes();
+                        prior_assumptions.extend(old.assumptions_relied().iter().map(|a| (a.0, a.2)));
                         prior_tx.push((old.secs(), std::mem::take(&mut old.tx_log), std::mem::take(&mut old.bk.timed_writes)));
                         b.tsys = old.tsys;
                         b.inherit_drive_history(old);
+                        b.inherit_diagnostics(old);
                         b.uart1.tx = old.uart1.tx.clone();
                         b.eeprom.dev.writes = old.eeprom.dev.writes.clone();
                         b.eeprom.dev.write_data_bytes = old.eeprom.dev.write_data_bytes;
                         b.keys = old.keys.clone();
+                        b.ptt = old.ptt;
                         b.uart0.tx = old.uart0.tx.clone();
                         b.uart0.overrun = old.uart0.overrun;
                         b.uart0.lost = old.uart0.lost;
@@ -918,12 +932,17 @@ impl Scenario {
         }
         m.board.audio.finish();
         let b = &m.board;
+        // A finished boot ends just before the battery comes out. The last one includes its end.
+        let runs_from = |from: f64| prior_tx.iter()
+            .filter(move |(end, _, _)| *end > from)
+            .map(|(_, tx, writes)| (tx.as_slice(), writes.as_slice()))
+            .chain((b.secs() >= from).then_some((b.tx_log.as_slice(), b.bk.timed_writes.as_slice())));
         let tx_runs = || prior_tx.iter()
             .map(|(end, tx, writes)| (*end, tx.as_slice(), writes.as_slice()))
             .chain([(b.secs(), b.tx_log.as_slice(), b.bk.timed_writes.as_slice())]);
         let violations = |from, hold| {
             let mut issues = Vec::new();
-            for (_, tx, writes) in tx_runs().filter(|(end, _, _)| *end >= from) {
+            for (tx, writes) in runs_from(from) {
                 issues.extend(crate::tx_safety::tx_safety_violations(tx, from, hold));
                 issues.extend(crate::tx_safety::tx_freq_lock_violations(tx, writes, from));
             }
@@ -1106,12 +1125,14 @@ impl Scenario {
                     res(&mut o, hit, format!("TX safety violation{what} from {from}s (self-test){}", if v.is_empty() { ": none found".into() } else { format!(": {}", v.join("; ")) }));
                 }
                 Expect::NoTx(from) => {
-                    let a = tx_runs().filter(|(end, _, _)| end >= from)
-                        .find_map(|(_, tx, _)| crate::tx_safety::tx_activity(tx, *from));
+                    let a = runs_from(*from)
+                        .find_map(|(tx, _)| crate::tx_safety::tx_activity(tx, *from));
                     res(&mut o, a.is_none(), format!("no TX activity from {from}s{}", a.map(|a| format!(" (first: {a})")).unwrap_or_default()));
                 }
                 Expect::AssumptionMax(k, max) => {
-                    let n = b.assumptions_relied().iter().find(|a| a.0 == k).map_or(0, |a| a.2);
+                    // Over every power-on. These three aren't counts: two are flags and one is a longest gap.
+                    let counts = prior_assumptions.iter().copied().chain(b.assumptions_relied().into_iter().map(|a| (a.0, a.2))).filter(|a| a.0 == k).map(|a| a.1);
+                    let n = if matches!(k.as_str(), "keypad-column-pullups" | "cpu-timing" | "wdt-period") { counts.max().unwrap_or(0) } else { counts.sum() };
                     res(&mut o, n <= *max, format!("assumption {k} = {n} (max {max})"));
                 }
                 Expect::NoUnknownSfr => {
@@ -1271,6 +1292,56 @@ mod tests {
             }
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn outcome(name: &str, code: &[u8], body: &str) -> Result<super::Outcome, String> {
+        let dir = std::env::temp_dir().join(format!("tidemu-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app.bin"), code).unwrap();
+        let file = dir.join("run.scn");
+        std::fs::write(&file, format!("app app.bin\nseconds 0.005\n{body}")).unwrap();
+        let out = super::Scenario::load(&file).and_then(|s| s.run(crate::board::key, false));
+        std::fs::remove_dir_all(&dir).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_held_jack_ptt_survives_a_power_cycle() {
+        // Turn VHF TX on only if P1.1 is low at start-up.
+        let code = [
+            0x20, 0x91, 0x06, // JB P1.1,done
+            0x75, 0xc0, 0x00, // MOV P4,#0
+            0x75, 0xa4, 0x20, // MOV P4TRIS,#20H
+            0x80, 0xfe,       // done: SJMP $
+        ];
+        for (press, failed) in [("0.001-0.004", 2), ("0.002-0.004", 2), ("0.001-0.0015", 0)] {
+            let out = outcome("jack", &code, &format!("power-cycle 0.002\njack-ptt {press}\nexpect-no-tx\nexpect-no-drive 0-0.005 VHF-TX-EN 0\n")).unwrap();
+            assert_eq!(out.failed, failed, "{press}: {:?}", out.lines);
+        }
+    }
+
+    #[test]
+    fn a_window_sees_a_continuing_hazard_but_not_the_boot_before_it() {
+        // Both TX paths low, then nothing changes. The NOPs put an instruction boundary exactly on the cycle.
+        let paths = [0x75, 0xc0, 0x00, 0x75, 0xa4, 0xa0, 0, 0, 0, 0, 0x80, 0xfe];
+        let out = outcome("window", &paths, "expect-tx-safety 0.001\nexpect-no-tx 0.001\n").unwrap();
+        assert_eq!(out.failed, 2, "{:?}", out.lines);
+        let out = outcome("window", &paths, "power-cycle 0.003\nstall 0.003\nexpect-drive 0.003-0.003 VHF-TX-EN z\n\
+            expect-no-tx 0.003\nexpect-tx-safety 0.003\nexpect-tx-safety 0.0029\n").unwrap();
+        assert_eq!(out.lines.iter().map(|l| l.trim_start().starts_with("PASS")).collect::<Vec<_>>(), [true, true, true, false], "{:?}", out.lines);
+        for bad in ["expect-no-tx NaN", "expect-tx-safety NaN", "expect-tx-safety inf", "expect-tx-safety hold NaN", "expect-tx-safety hold -1", "expect-no-tx 0 1", "expect-tx-safety hold 1 hold 2"] {
+            assert!(outcome("window", &paths, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn notes_and_assumption_counts_span_power_cycles() {
+        // Write SPDR twice so the second write collides.
+        let code = [0x75, 0xec, 0x50, 0x75, 0xee, 0x11, 0x75, 0xee, 0x10, 0x80, 0xfe];
+        for cycle in ["", "power-cycle 0.002\nstall 0.002\n"] {
+            let out = outcome("notes", &code, &format!("{cycle}expect-no-notes\nexpect-no-unknown-sfr\nexpect-assumption-max cpu-timing 1\n")).unwrap();
+            assert_eq!(out.failed, 2, "{:?}", out.lines);
+        }
     }
 
     #[test]

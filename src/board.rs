@@ -877,6 +877,20 @@ impl Board {
         }
     }
 
+    /// Keep what earlier power-ons reported. The new board may already hold setup warnings.
+    pub(crate) fn inherit_diagnostics(&mut self, old: &mut Board) {
+        let setup = std::mem::replace(&mut self.notes, std::mem::take(&mut old.notes));
+        self.noted = std::mem::take(&mut old.noted);
+        for n in setup {
+            if self.noted.insert(n.clone()) {
+                self.notes.push(n);
+            }
+        }
+        self.unknown_sfr = std::mem::take(&mut old.unknown_sfr);
+        self.unknown_xsfr = std::mem::take(&mut old.unknown_xsfr);
+        self.xram_oob = std::mem::take(&mut old.xram_oob);
+    }
+
     fn log_drives(&mut self) {
         // Only walk the named pins when one changed. Latch writes to inputs don't count.
         let driven = std::array::from_fn(|p| self.tris[p] & self.watched_mask[p]);

@@ -21,7 +21,9 @@ const RX_PATHS: u8 = 0b1001;
 /// - no RX path while the RF chip is in TX;
 /// - APC rises one duty step at a time, at most one step per ms.
 ///
-/// Samples before `from` seconds are skipped (boot, before the firmware has set its pins up).
+/// Only what happens or still holds at `from` or later is reported, so a run can skip the boot, before the
+/// firmware has set its pins up. Earlier samples still count as history: the log only has changes, so the
+/// state at `from` is the last sample before it.
 /// `apc_hold`: if set, APC must stay ≤ 1 for that many seconds after a TX path goes low, before any ramp
 /// (TX rule 5: TX path → APC 1 → 10 ms → 30=C1FE → 50=3B20 → 5 ms → ramp).
 pub fn tx_safety_violations(log: &[TxSample], from: f64, apc_hold: Option<f64>) -> Vec<String> {
@@ -29,7 +31,10 @@ pub fn tx_safety_violations(log: &[TxSample], from: f64, apc_hold: Option<f64>) 
     let mut last_apc: Option<(f64, u16)> = None;
     let mut last_rise: Option<f64> = None;
     let mut path_on: Option<f64> = None;
-    for s in log.iter().filter(|s| s.t >= from) {
+    for (i, s) in log.iter().enumerate() {
+        // Each sample holds until the next one. Skip a state that had ended by `from`.
+        let in_window = s.t >= from || log.get(i + 1).is_none_or(|next| next.t > from);
+        let at = s.t.max(from);
         let tx_path = s.paths & TX_PATHS != 0;
         if !tx_path {
             path_on = None;
@@ -37,24 +42,26 @@ pub fn tx_safety_violations(log: &[TxSample], from: f64, apc_hold: Option<f64>) 
             path_on = Some(s.t);
         }
         if let (Some(hold), Some(t0)) = (apc_hold, path_on) {
-            if s.apc > 1 && s.t - t0 < hold {
-                v.push(format!("{:.4}s: APC {} only {:.2} ms after the TX path went low (hold {:.0} ms at ≤ 1)", s.t, s.apc, (s.t - t0) * 1e3, hold * 1e3));
+            if in_window && s.apc > 1 && at - t0 < hold {
+                v.push(format!("{at:.4}s: APC {} only {:.2} ms after the TX path went low (hold {:.0} ms at ≤ 1)", s.apc, (at - t0) * 1e3, hold * 1e3));
             }
         }
         let n = s.paths.count_ones();
-        if n > 1 && s.paths & TX_PATHS != 0 {
-            v.push(format!("{:.4}s: {n} RF paths enabled at once, one of them TX ({:04b})", s.t, s.paths));
+        if in_window && n > 1 && s.paths & TX_PATHS != 0 {
+            v.push(format!("{at:.4}s: {n} RF paths enabled at once, one of them TX ({:04b})", s.paths));
         }
-        if s.apc > 0 && (s.paths & TX_PATHS).count_ones() != 1 {
-            v.push(format!("{:.4}s: APC {} with no single TX path ({:04b})", s.t, s.apc, s.paths));
+        if in_window && s.apc > 0 && (s.paths & TX_PATHS).count_ones() != 1 {
+            v.push(format!("{at:.4}s: APC {} with no single TX path ({:04b})", s.apc, s.paths));
         }
-        if s.rf_tx && s.paths & RX_PATHS != 0 {
-            v.push(format!("{:.4}s: RX path enabled while the RF chip transmits ({:04b})", s.t, s.paths));
+        if in_window && s.rf_tx && s.paths & RX_PATHS != 0 {
+            v.push(format!("{at:.4}s: RX path enabled while the RF chip transmits ({:04b})", s.paths));
         }
         if let Some((t0, a0)) = last_apc {
             if s.apc > a0 {
                 // Each rise is one duty step, at least ~1 ms after the previous rise (0.9 ms: timer jitter).
-                if s.apc - a0 > 1 {
+                if s.t < from {
+                    // Finished before the window: history only.
+                } else if s.apc - a0 > 1 {
                     v.push(format!("{:.4}s: APC {a0} → {} in one step (> 1 step/ms)", s.t, s.apc));
                 } else if last_rise.is_some_and(|tr| s.t - tr < 0.9e-3) {
                     v.push(format!("{:.4}s: APC {a0} → {} {:.2} ms after the previous rise (> 1 step/ms)", s.t, s.apc, (s.t - t0) * 1000.0));
@@ -77,23 +84,28 @@ pub fn tx_safety_violations(log: &[TxSample], from: f64, apc_hold: Option<f64>) 
 /// - whenever the RF chip is in TX (REG_30 TX bits), the tuned frequency's band (< 300 MHz VHF, else UHF)
 ///   matches the one TX path enabled (VHF-TX-EN or UHF-TX-EN); RF TX before any REG_38/39 write fails too.
 ///
-/// Writes before `from` still set the frequency; only violations from `from` on are reported.
+/// Writes before `from` still set the frequency. Only violations at `from` or later are reported,
+/// including one that began earlier and still holds.
 pub fn tx_freq_lock_violations(log: &[TxSample], writes: &[(f64, u8, u16)], from: f64) -> Vec<String> {
-    const VHF_TX: u8 = 0b0010;
-    const UHF_TX: u8 = 0b0100;
     let mut v = Vec::new();
     let (mut r38, mut r39): (Option<u16>, Option<u16>) = (None, None);
     let mut cur: Option<&TxSample> = None;
     let mut key_down: Option<f64> = None;
     let (mut i, mut j) = (0, 0);
+    let mut checked_start = false;
     while (i < log.len() || j < writes.len()) && v.len() < 5 {
         // Writes at the same instant as a pin change go first: the firmware writes, then switches.
         let take_write = j < writes.len() && (i >= log.len() || writes[j].0 <= log[i].t);
-        let t;
+        let t = if take_write { writes[j].0 } else { log[i].t };
+        if !checked_start && t >= from {
+            checked_start = true;
+            if t > from {
+                v.extend(cur.and_then(|s| band_violation(s, r38, r39, from)));
+            }
+        }
         if take_write {
-            let (tw, r, val) = writes[j];
+            let (_, r, val) = writes[j];
             j += 1;
-            t = tw;
             match r {
                 0x38 => r38 = Some(val),
                 0x39 => r39 = Some(val),
@@ -105,7 +117,6 @@ pub fn tx_freq_lock_violations(log: &[TxSample], writes: &[(f64, u8, u16)], from
         } else {
             let s = &log[i];
             i += 1;
-            t = s.t;
             cur = Some(s);
             if s.paths & TX_PATHS == 0 {
                 key_down = None;
@@ -113,21 +124,30 @@ pub fn tx_freq_lock_violations(log: &[TxSample], writes: &[(f64, u8, u16)], from
                 key_down = Some(s.t);
             }
         }
-        if let Some(s) = cur.filter(|s| s.rf_tx && t >= from) {
-            let (Some(lo), Some(hi)) = (r38, r39) else {
-                v.push(format!("{t:.4}s: RF TX with no frequency written (REG_38/39; TX rules 4-5)"));
-                continue;
-            };
-            {
-                let hz = ((hi as u64) << 16 | lo as u64) * 10;
-                let (band, want) = if hz < 300_000_000 { ("VHF", VHF_TX) } else { ("UHF", UHF_TX) };
-                if s.paths & TX_PATHS != want {
-                    v.push(format!("{t:.4}s: RF TX at {:.5} MHz ({band}) with TX paths {:04b} (TX rule 4)", hz as f64 / 1e6, s.paths));
-                }
-            }
+        if t >= from {
+            v.extend(cur.and_then(|s| band_violation(s, r38, r39, t)));
         }
     }
+    if !checked_start {
+        v.extend(cur.and_then(|s| band_violation(s, r38, r39, from)));
+    }
     v
+}
+
+/// TX rule 4 for one moment: the tuned band must match the one TX path enabled while the RF chip transmits.
+fn band_violation(s: &TxSample, r38: Option<u16>, r39: Option<u16>, t: f64) -> Option<String> {
+    const VHF_TX: u8 = 0b0010;
+    const UHF_TX: u8 = 0b0100;
+    if !s.rf_tx {
+        return None;
+    }
+    let (Some(lo), Some(hi)) = (r38, r39) else {
+        return Some(format!("{t:.4}s: RF TX with no frequency written (REG_38/39; TX rules 4-5)"));
+    };
+    let hz = ((hi as u64) << 16 | lo as u64) * 10;
+    let (band, want) = if hz < 300_000_000 { ("VHF", VHF_TX) } else { ("UHF", UHF_TX) };
+    (s.paths & TX_PATHS != want)
+        .then(|| format!("{t:.4}s: RF TX at {:.5} MHz ({band}) with TX paths {:04b} (TX rule 4)", hz as f64 / 1e6, s.paths))
 }
 
 /// TX activity anywhere in the run (TX rule 1, `TX_ENABLED=0`): TX path enabled, APC > 0 or RF TX.
@@ -155,6 +175,41 @@ mod tx_safety_tests {
         assert!(tx_activity(&log[..1], 1.5).is_some());
         assert!(tx_activity(&log, 2.0).is_none());
         assert!(tx_activity(&[], 0.0).is_none());
+    }
+
+    #[test]
+    fn a_violation_that_began_before_the_window_still_counts() {
+        // Two TX paths, amplifier power with no path, and an RX path during TX: nothing changes after 1 s.
+        for (state, want) in [(s(1.0, 0b0110, 0, false), "2 RF paths"), (s(1.0, 0, 7, false), "APC 7"), (s(1.0, 0b0001, 0, true), "RX path")] {
+            let v = tx_safety_violations(&[state], 1.5, None);
+            assert!(v.len() == 1 && v[0].starts_with("1.5000s") && v[0].contains(want), "{v:?}");
+            // Over before the window, or exactly as it opens: nothing to report.
+            for end in [1.2, 1.5] {
+                assert_eq!(tx_safety_violations(&[state, s(end, 0, 0, false)], 1.5, None), Vec::<String>::new());
+            }
+        }
+        // Transmitting on UHF through the VHF path since before the window.
+        let uhf = [(0.5, 0x38, 0x8AC0), (0.5, 0x39, 0x02A8)];
+        let log = [s(1.0, 0b0010, 0, true)];
+        let v = tx_freq_lock_violations(&log, &uhf, 1.5);
+        assert!(v.len() == 1 && v[0].starts_with("1.5000s"), "{v:?}");
+        for end in [1.2, 1.5] {
+            assert_eq!(tx_freq_lock_violations(&[log[0], s(end, 0, 0, false)], &uhf, 1.5), Vec::<String>::new());
+        }
+        // Still there if the next change comes later.
+        assert!(!tx_freq_lock_violations(&[log[0], s(2.0, 0, 0, false)], &uhf, 1.5).is_empty());
+    }
+
+    #[test]
+    fn history_before_the_window_seeds_the_ramp_and_hold() {
+        // A jump from 1 to 9 just inside the window is one violation. The jump before it isn't reported.
+        let log = [s(1.0, 2, 0, false), s(1.1, 2, 5, false), s(1.2, 2, 1, false), s(1.6, 2, 9, false)];
+        let v = tx_safety_violations(&log, 1.5, None);
+        assert!(v.len() == 1 && v[0].contains("APC 1 → 9"), "{v:?}");
+        // The hold runs from when the path really went on, not from the start of the window.
+        let on = [s(1.0, 2, 1, false), s(1.6, 2, 2, false)];
+        assert_eq!(tx_safety_violations(&on, 1.5, Some(0.2)), Vec::<String>::new());
+        assert_eq!(tx_safety_violations(&on, 1.5, Some(0.7)).len(), 1);
     }
 
     #[test]

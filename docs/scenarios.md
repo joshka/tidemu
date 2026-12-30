@@ -38,8 +38,9 @@ Times are in seconds. A window is written `T0-T1`.
 allowed. A brief nonzero duty fails even if the firmware clears it immediately.
 Use `expect-pwm` for a single reading. The no-write and transmit checks include
 every power-on in a scenario. Each battery removal resets the chip, so an earlier
-tune cannot satisfy a frequency check on the next start. `expect-no-tx FROM`
-also checks the state already in effect at FROM.
+tune cannot satisfy a frequency check on the next start. With FROM, `expect-no-tx`
+and `expect-tx-safety` also check the state already in effect then. If the battery comes out
+at exactly FROM, the start before it doesn't count.
 
 For a read-only image, check both the EEPROM bus and the final settings. This example
 starts with blank memory and a two-byte marker, then boots twice.
@@ -109,7 +110,7 @@ stall     6.0                             # the CPU hangs in place from T (timer
 adc-dead  6.0-7.5                         # battery readings started in the window never finish (the conversion never ends)
 jack-ptt  6.0-7.5                         # jack PTT pulls P1.1 low in the window (only seen while P1.1 is GPIO)
 ble-link  2.0-9.0                         # BLE host connected: P4.0 high in the window, low otherwise
-power-cycle 6.0                          # battery out/in: cold reset, EEPROM array kept, UART1 log continues
+power-cycle 6.0                          # battery out/in: cold reset. The EEPROM array, UART1 log, held keys and PTT, and notes carry on
 expect-eeprom 195E 92                     # EEPROM holds these bytes (hex) at the end; `expect-eeprom 6.0 195E 92`: at T (needs the '.')
 expect-tuned   6.0 145.512                # BK4819 REG_38/39 frequency at a time (MHz)
 expect-u4      5-6 61                     # U4 voice-chip wire byte (P4.2 rising, MSB first) in a window
